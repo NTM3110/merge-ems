@@ -1,0 +1,22 @@
+Bundle-Name: MaxiEMS BMS Platform
+Bundle-Vendor: AT Energy
+Bundle-License: https://opensource.org/licenses/EPL-2.0
+Bundle-Version: 1.0.0.${tstamp}
+
+# The BMS WebSocket API validates platform sessions through this public service.
+Export-Package: io.openems.edge.bms.platform.auth
+Private-Package: \
+	io.openems.edge.bms.platform.persistence,\
+	io.openems.edge.bms.platform.discharge,\
+	io.openems.edge.bms.platform.strings
+
+-buildpath: \
+	${buildpath},\
+	com.zaxxer.HikariCP,\
+	io.openems.common,\
+	io.openems.edge.common,\
+	io.openems.edge.bms.core,\
+	org.postgresql.jdbc,
+
+-testpath: \
+	${testpath}

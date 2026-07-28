@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+action="${1:-}"
+case "$action" in
+  status)
+    nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show | awk -F: '/GENERAL.STATE/ { state=$2 } /GENERAL.CONNECTION/ { conn=$2 } /IP4.ADDRESS/ { ip=$2 } END { printf "{\"connected\":%s,\"connection\":\"%s\",\"ip\":\"%s\"}\n", (state ~ /^100/ ? "true":"false"),conn,ip }'
+    ;;
+  scan)
+    nmcli -t -f IN-USE,BSSID,SSID,SIGNAL,SECURITY device wifi list | awk -F: 'BEGIN { print "{\"networks\":["; first=1 } { if (!first) printf ","; first=0; printf "{\"inUse\":%s,\"bssid\":\"%s\",\"ssid\":\"%s\",\"signal\":%s,\"security\":\"%s\",\"known\":false}", ($1=="*"?"true":"false"),$2,$3,$4,$5 } END { print "]}" }'
+    ;;
+  connect)
+    ssid="${2:-}"; bssid="${3:-}"; [[ -n "$ssid" && -n "$bssid" ]] || { echo "SSID and BSSID are required" >&2; exit 2; }
+    IFS= read -r password || password=""
+    if [[ -n "$password" ]]; then nmcli device wifi connect "$ssid" bssid "$bssid" password "$password"; else nmcli device wifi connect "$ssid" bssid "$bssid"; fi
+    printf '{"success":true,"ssid":"%s"}\n' "$ssid"
+    ;;
+  *) echo "Usage: $0 status|scan|connect <ssid> <bssid>" >&2; exit 2 ;;
+esac

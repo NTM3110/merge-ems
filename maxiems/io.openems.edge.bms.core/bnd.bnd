@@ -1,0 +1,26 @@
+Bundle-Name: OpenEMS Edge BMS Core Services
+Bundle-Vendor: ATEnergy
+Bundle-License: https://opensource.org/licenses/EPL-2.0
+Bundle-Version: 1.0.0.${tstamp}
+
+-buildpath: \
+	${buildpath},\
+	io.openems.common,\
+	io.openems.edge.common,\
+	io.openems.edge.controller.api,\
+	io.openems.edge.bridge.modbus,\
+	io.openems.j2mod,\
+	io.openems.edge.bms.huasu.tc,\
+	io.openems.edge.bms.huasu.ta,\
+
+-testpath: \
+	${testpath}
+
+Export-Package: \
+	io.openems.edge.bms.core.auth,\
+	io.openems.edge.bms.core.calculation,\
+	io.openems.edge.bms.core.maintenance,\
+	io.openems.edge.bms.core.network,\
+	io.openems.edge.bms.core.serial,\
+	io.openems.edge.bms.core.system,\
+	io.openems.edge.bms.core.strings
