@@ -18,6 +18,7 @@ import io.openems.edge.common.jsonapi.JsonApiBuilder;
 import io.openems.edge.bms.platform.auth.PlatformAuthenticationService;
 import io.openems.edge.bms.core.strings.BmsStringDataReader;
 import io.openems.edge.bms.core.strings.BmsStringLifecycle;
+import io.openems.edge.bms.core.strings.BmsStringReadinessDiagnostics;
 
 /** Protected Svelte API for BMS string lifecycle and calculated live data. */
 @Component(property = "entry=edge.websocket.root")
@@ -28,6 +29,7 @@ public class BmsStringJsonApi implements JsonApi {
 	public static final String LIST = "bms.tools.strings.list";
 	public static final String GET_DATA = "bms.tools.strings.getData";
 	public static final String DELETE = "bms.tools.strings.delete";
+	public static final String READINESS = "bms.tools.strings.readiness";
 
 	@Reference
 	private PlatformAuthenticationService authentication;
@@ -35,6 +37,8 @@ public class BmsStringJsonApi implements JsonApi {
 	private BmsStringLifecycle lifecycle;
 	@Reference
 	private BmsStringDataReader dataReader;
+	@Reference
+	private BmsStringReadinessDiagnostics readinessDiagnostics;
 
 	@Override
 	public void buildJsonApiRoutes(JsonApiBuilder builder) {
@@ -65,6 +69,13 @@ public class BmsStringJsonApi implements JsonApi {
 			this.lifecycle.delete(requiredInt(call.getRequest().getParams(), "stringIndex"));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
 		});
+		builder.handleRequest(READINESS, call -> {
+			this.authorize(call.getRequest().getParams());
+			var trace = this.readinessDiagnostics.read(requiredInt(call.getRequest().getParams(), "stringIndex"));
+			var response = new JsonObject();
+			if (trace == null) response.add("trace", JsonNull.INSTANCE); else response.add("trace", readiness(trace));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), response);
+		});
 	}
 
 	private void authorize(JsonObject params) {
@@ -93,6 +104,12 @@ public class BmsStringJsonApi implements JsonApi {
 		var json = new JsonObject(); json.addProperty("calculatorAvailable", value.calculatorAvailable()); json.addProperty("calculatedSocCellCount", value.calculatedSocCellCount()); json.addProperty("calculatedSohCellCount", value.calculatedSohCellCount()); add(json, "cutoffVoltage", value.cutoffVoltage()); add(json, "floatVoltage", value.floatVoltage()); add(json, "ratedResistanceUohm", value.ratedResistanceUohm()); add(json, "snapshotSequence", value.snapshotSequence()); add(json, "snapshotTimestamp", value.snapshotTimestamp()); add(json, "snapshotAgeMs", value.snapshotAgeMs()); json.addProperty("consecutiveSnapshotFailures", value.consecutiveSnapshotFailures()); json.addProperty("snapshotStale", value.snapshotStale()); var unavailable = new JsonArray(); for (var cellId : value.unavailableTaCellIds()) unavailable.add(cellId); json.add("unavailableTaCellIds", unavailable); if (value.error() == null) json.add("error", JsonNull.INSTANCE); else json.addProperty("error", value.error()); if (value.stringWarning() == null) json.add("stringWarning", JsonNull.INSTANCE); else json.addProperty("stringWarning", value.stringWarning()); return json;
 	}
 	private static JsonObject cell(CellData value) { var json = new JsonObject(); json.addProperty("cellId", value.cellId()); add(json, "voltage", value.voltage()); add(json, "temperature", value.temperature()); add(json, "internalResistance", value.internalResistance()); add(json, "soc", value.soc()); add(json, "soh", value.soh()); add(json, "ir", value.ir()); if (value.availabilityWarning() == null) json.add("availabilityWarning", JsonNull.INSTANCE); else json.addProperty("availabilityWarning", value.availabilityWarning()); return json; }
+	private static JsonObject readiness(BmsStringReadinessDiagnostics.Trace value) {
+		var json = new JsonObject();
+		json.addProperty("operationId", value.operationId()); json.addProperty("stringIndex", value.stringIndex()); json.addProperty("generation", value.generation()); json.addProperty("operation", value.operation()); json.addProperty("expectedCellCount", value.expectedCellCount()); json.addProperty("bridgeId", value.bridgeId()); json.addProperty("startedAt", value.startedAt()); add(json, "configAdminCompletedAt", value.configAdminCompletedAt()); add(json, "componentsAvailableAt", value.componentsAvailableAt()); add(json, "firstTaReadAt", value.firstTaReadAt()); add(json, "firstTcReadAt", value.firstTcReadAt()); add(json, "completeReadAt", value.completeReadAt()); add(json, "calculatorSnapshotAt", value.calculatorSnapshotAt()); json.addProperty("complete", value.complete()); json.addProperty("tcState", value.tcState()); json.addProperty("calculatorFailureCount", value.calculatorFailureCount()); json.addProperty("observedFailureCount", value.observedFailureCount()); json.addProperty("restartCount", value.restartCount());
+		json.add("successfulTaIds", integers(value.successfulTaIds())); json.add("pendingTaIds", integers(value.pendingTaIds())); json.add("failedTaIds", integers(value.failedTaIds())); return json;
+	}
+	private static JsonArray integers(java.util.List<Integer> values) { var json = new JsonArray(); for (var value : values) json.add(value); return json; }
 	private static void add(JsonObject object, String property, Number value) { if (value == null) object.add(property, JsonNull.INSTANCE); else object.addProperty(property, value); }
 	private static String required(JsonObject params, String property) { var value = optional(params, property); if (value.isBlank()) throw new IllegalArgumentException("Missing " + property); return value; }
 	private static String optional(JsonObject params, String property) { return !params.has(property) || params.get(property).isJsonNull() ? "" : params.get(property).getAsString(); }

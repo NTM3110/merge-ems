@@ -30,6 +30,8 @@ public class BmsStringLifecycle {
 
 	@Reference
 	private ConfigurationAdmin configurationAdmin;
+	@Reference
+	private BmsStringReadinessDiagnostics readinessDiagnostics;
 
 	public synchronized Definition create(Definition request) throws Exception {
 		var index = request.stringIndex() > 0 ? request.stringIndex() : this.nextIndex();
@@ -38,7 +40,11 @@ public class BmsStringLifecycle {
 				request.highResistanceThreshold(), request.highTemperatureThreshold(), request.lowVoltageThreshold(),
 				request.highVoltageThreshold(), request.bridgeId(), request.startTaUnitId());
 		this.validate(definition);
+		this.readinessDiagnostics.start("CREATE", definition);
+		return this.createComponents(definition);
+	}
 
+	private Definition createComponents(Definition definition) throws Exception {
 		var created = new ArrayList<Configuration>();
 		try {
 			for (var cell = 1; cell <= definition.cellQty(); cell++) {
@@ -58,9 +64,11 @@ public class BmsStringLifecycle {
 			var calculator = this.configurationAdmin.createFactoryConfiguration(CALCULATOR_FACTORY, "?");
 			calculator.update(calculatorProperties(definition));
 			created.add(calculator);
+			this.readinessDiagnostics.configAdminCompleted(definition.stringIndex());
 			return definition;
 		} catch (Exception e) {
 			for (var configuration : created) try { configuration.delete(); } catch (Exception ignored) { }
+			this.readinessDiagnostics.failed(definition.stringIndex());
 			throw e;
 		}
 	}
@@ -74,17 +82,26 @@ public class BmsStringLifecycle {
 			throw new IllegalArgumentException("String index is required for an update");
 		}
 		var previous = this.get(request.stringIndex());
+		this.validateUpdate(request);
+		this.readinessDiagnostics.start("UPDATE", request);
 		this.delete(request.stringIndex());
 		try {
-			return this.create(request);
+			return this.createComponents(request);
 		} catch (Exception updateError) {
 			try {
-				this.create(previous);
+				this.createComponents(previous);
 			} catch (Exception restoreError) {
 				updateError.addSuppressed(restoreError);
 			}
 			throw updateError;
 		}
+	}
+
+	private void validateUpdate(Definition definition) throws Exception {
+		if (definition.stringName() == null || definition.stringName().isBlank()) throw new IllegalArgumentException("String name is required");
+		if (definition.cellQty() < 1 || definition.cellQty() > 200) throw new IllegalArgumentException("Cell quantity must be between 1 and 200");
+		if (definition.bridgeId() == null || definition.bridgeId().isBlank()) throw new IllegalArgumentException("A dedicated Modbus bridge is required");
+		if (definition.startTaUnitId() < 1 || definition.startTaUnitId() + definition.cellQty() - 1 > 247) throw new IllegalArgumentException("TA Modbus unit range is invalid");
 	}
 
 	public synchronized void delete(int stringIndex) throws Exception {

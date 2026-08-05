@@ -33,6 +33,27 @@ type OpenemsStringDetail = OpenemsString & {
     cellsData?: Array<Record<string, unknown>>;
 };
 
+export type StringReadinessTrace = {
+    operationId: string;
+    operation: string;
+    expectedCellCount: number;
+    startedAt: number;
+    configAdminCompletedAt: number | null;
+    componentsAvailableAt: number | null;
+    firstTaReadAt: number | null;
+    firstTcReadAt: number | null;
+    completeReadAt: number | null;
+    calculatorSnapshotAt: number | null;
+    complete: boolean;
+    successfulTaIds: number[];
+    pendingTaIds: number[];
+    failedTaIds: number[];
+    tcState: 'PENDING' | 'SUCCESS' | 'FAILED';
+    calculatorFailureCount: number;
+    observedFailureCount: number;
+    restartCount: number;
+};
+
 export const stringsState = writable<BatteryString[]>([]);
 export const stringsLoaded = writable<boolean>(false);
 export const isLoadingFromApi = writable<boolean>(false);
@@ -147,6 +168,15 @@ export async function loadStringConfig(stringIndex: number): Promise<BatteryStri
         console.error(`Failed to load OpenEMS string ${stringIndex}`, error);
         return null;
     }
+}
+
+/** Reads the latest diagnostic-only readiness trace for a configured string. */
+export async function getStringReadiness(stringIndex: number): Promise<StringReadinessTrace | null> {
+    const response = await bmsStringRpc<{ trace?: StringReadinessTrace | null }>(
+        'bms.tools.strings.readiness',
+        { stringIndex }
+    );
+    return response.trace ?? null;
 }
 
 /** Creates TA components, one fixed-unit TC, and its calculator through OpenEMS. */
