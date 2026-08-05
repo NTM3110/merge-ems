@@ -136,7 +136,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 			this.calculateNow();
 		} catch (Exception e) {
 			throw new OpenemsNamedException(OpenemsError.GENERIC,
-					"Unable to calculate BMS string [" + this.config.stringId() + "]: " + e.getMessage());
+					"Unable to calculate BMS string [" + this.config.stringId() + "]: " + exceptionSummary(e));
 		}
 	}
 
@@ -154,6 +154,15 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 			this.consecutiveSnapshotFailures++;
 			throw e;
 		}
+	}
+
+	private static String exceptionSummary(Exception exception) {
+		var className = exception.getClass().getSimpleName();
+		if (className.isBlank()) {
+			className = exception.getClass().getName();
+		}
+		var message = exception.getMessage();
+		return message == null || message.isBlank() ? className : className + ": " + message;
 	}
 
 	private void calculateExistingString() throws Exception {

@@ -17,7 +17,10 @@
 - `trace` is `null` when no create/update trace exists for the requested string.
 - A trace contains `operationId`, `stringIndex`, `generation`, `operation`, `expectedCellCount`, `bridgeId`, `startedAt`, nullable milestone timestamps, `complete`, TA ID lists, `tcState`, and failure counters.
 - Timestamp values are Unix epoch milliseconds. `successfulTaIds`, `pendingTaIds`, and `failedTaIds` use Modbus unit IDs, not cell indices.
-- `complete` is true only after every expected TA and the TC produced a successful post-operation read and a calculator snapshot from the following qualifying generation is observed. Component availability and an older snapshot are not completion evidence.
+- On update, capture the currently resolved TA, TC, and calculator object identities before deleting configurations. Reused component IDs are not replacement evidence; the old objects must never satisfy the new trace.
+- TA/TC success requires every required channel `Value` to be non-null and timestamped after the trace start. A non-null retained value is not post-operation read evidence.
+- `complete` is true only after every expected replacement TA and TC produced a successful post-operation read and a calculator snapshot from the following qualifying generation is observed. The snapshot `configuredCellCount` must equal `expectedCellCount`.
+- While a trace exists and is incomplete, `BmsStringDataReader` returns no live aggregate or cell values. A snapshot whose `configuredCellCount` differs from the current definition is also unavailable even when its age is fresh.
 - Keep traces in memory only and bound retention to 32 string entries. Do not expose credentials or serial payloads.
 
 ### 4. Validation & Error Matrix
@@ -28,34 +31,43 @@
 | Missing `stringIndex` | `IllegalArgumentException("Missing stringIndex")` |
 | No trace for valid index | successful response with `trace: null` |
 | TA/TC/calculator not active or no reading | successful response with pending milestones; no lifecycle retry or mutation |
+| Old component remains resolvable under reused ID | keep the component pending until a replacement object is observed |
+| Channel is non-null but its timestamp predates the operation | keep the TA/TC pending |
+| Snapshot cell count differs from current definition | return N/A live values and an explicit configuration-mismatch status |
+| Trace is incomplete but a matching-count snapshot exists | return N/A live values with readiness-pending status |
 
 ### 5. Good/Base/Bad Cases
 - Good: all expected TA units and TC read successfully, then a later calculator snapshot produces `complete: true`.
 - Base: immediately after creation, `configAdminCompletedAt` can be set while TA/TC milestones remain `null` and `complete` remains false.
-- Bad: treating component activation, a partially successful TA set, or a snapshot that predates complete reads as ready.
+- Bad: after resizing 110 cells to 10, combine ten current-definition rows with a fresh 110-cell aggregate snapshot or accept retained values from old cells 1 through 10.
 
 ### 6. Tests Required
 - Lifecycle create/update test: assert a unique trace starts before ConfigAdmin work and retains the operation and expected units.
 - Observer test: assert partial TA data leaves missing units pending, communication failures appear in `failedTaIds`, and all failures do not mark completion.
 - Completion test: assert complete TA/TC reads alone remain incomplete until a strictly later calculator snapshot sequence is available.
+- Resize test: assert old component identities and pre-operation channel timestamps cannot satisfy a 110-to-10 update.
+- Shape test: assert a 110-cell snapshot against a 10-cell definition exposes no aggregate or cell live values.
+- Pending-operation test: assert even a matching 10-cell snapshot remains hidden until readiness completes.
 - API test: assert authentication is required and missing traces serialize as JSON `null`.
 - Frontend test: assert polling stops only when `complete` becomes true and pending phases display without claiming readiness.
 
 ### 7. Wrong vs Correct
 #### Wrong
 ```java
-if (componentsAvailable) {
+if (channel.get() != null) {
     trace.complete = true;
 }
 ```
 
 #### Correct
 ```java
-if (successful.size() == trace.definition.cellQty() && "SUCCESS".equals(trace.tcState)) {
+if (component != initialComponent && valueTimestamp > trace.startedAt
+        && successful.size() == trace.definition.cellQty() && "SUCCESS".equals(trace.tcState)) {
     trace.completeReadAt = now;
     trace.minimumCalculatorSequence = snapshot == null ? 0 : snapshot.sequence() + 1;
 }
-if (snapshot != null && snapshot.sequence() >= trace.minimumCalculatorSequence
+if (snapshot != null && snapshot.configuredCellCount() == trace.definition.cellQty()
+        && snapshot.sequence() >= trace.minimumCalculatorSequence
         && trace.completeReadAt != null) {
     trace.complete = true;
 }
