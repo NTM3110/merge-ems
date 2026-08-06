@@ -6,12 +6,14 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
 
 import io.openems.edge.bms.core.calculation.BmsStringCalculator;
+import io.openems.edge.bms.core.calculation.BmsStringSnapshot;
 import io.openems.edge.bms.huasu.ta.BmsHuasuTa;
 import io.openems.edge.bms.huasu.tc.BmsHuasuTc;
 import io.openems.edge.bridge.modbus.api.ModbusComponent;
@@ -41,18 +43,29 @@ public class BmsStringReadinessDiagnostics {
 	private long generation;
 
 	public synchronized String start(String operation, BmsStringModels.Definition definition) {
+		return this.start(operation, definition, Set.of());
+	}
+
+	public synchronized String start(String operation, BmsStringModels.Definition definition,
+			Set<String> retainedComponentIds) {
 		var startedAt = System.currentTimeMillis();
 		var initialComponents = new LinkedHashMap<String, Object>();
 		for (var cell = 1; cell <= definition.cellQty(); cell++) {
-			this.captureComponent(initialComponents, "bmsHuasuTa-" + definition.id() + "-cell" + cell);
+			this.captureInitialComponent(initialComponents, retainedComponentIds,
+					"bmsHuasuTa-" + definition.id() + "-cell" + cell);
 		}
-		this.captureComponent(initialComponents, "bmsHuasuTc-" + definition.id());
-		this.captureComponent(initialComponents, "ctrlBmsHuasuCalc-" + definition.id());
+		this.captureInitialComponent(initialComponents, retainedComponentIds, "bmsHuasuTc-" + definition.id());
+		this.captureInitialComponent(initialComponents, retainedComponentIds, "ctrlBmsHuasuCalc-" + definition.id());
 		var trace = new MutableTrace(UUID.randomUUID().toString(), definition, operation, ++this.generation, startedAt,
 				initialComponents);
 		this.traces.put(definition.stringIndex(), trace);
 		while (this.traces.size() > MAX_TRACES) this.traces.remove(this.traces.keySet().iterator().next());
 		return trace.operationId;
+	}
+
+	private void captureInitialComponent(Map<String, Object> components, Set<String> retainedComponentIds,
+			String componentId) {
+		if (!retainedComponentIds.contains(componentId)) this.captureComponent(components, componentId);
 	}
 
 	private void captureComponent(Map<String, Object> components, String componentId) {
@@ -85,91 +98,144 @@ public class BmsStringReadinessDiagnostics {
 		var now = System.currentTimeMillis();
 		var successful = new LinkedHashSet<Integer>();
 		var failed = new LinkedHashSet<Integer>();
-		var componentsAvailable = true;
+		var availableComponents = new LinkedHashMap<String, Object>();
+		var taComponentsAvailable = true;
 		for (var cell = 1; cell <= trace.definition.cellQty(); cell++) {
 			var unitId = trace.definition.startTaUnitId() + cell - 1;
 			var componentId = "bmsHuasuTa-" + trace.definition.id() + "-cell" + cell;
 			try {
 				BmsHuasuTa ta = this.componentManager.getComponent(componentId);
 				if (trace.isInitialComponent(componentId, ta)) {
-					componentsAvailable = false;
+					taComponentsAvailable = false;
 					continue;
 				}
-				if (ta instanceof ModbusComponent modbus && modbus.getModbusCommunicationFailed()) {
-					failed.add(unitId);
-				} else if (isPostOperationValue(ta.getBatteryVoltage(), trace.startedAt)
-						&& isPostOperationValue(ta.getBatteryTemperature(), trace.startedAt)
-						&& isPostOperationValue(ta.getBatteryInternalResistance(), trace.startedAt)) {
-					successful.add(unitId);
+				availableComponents.put(componentId, ta);
+				try {
+					if (ta instanceof ModbusComponent modbus && modbus.getModbusCommunicationFailed()) {
+						failed.add(unitId);
+					} else if (isPostOperationValue(ta.getBatteryVoltage(), trace.startedAt)
+							&& isPostOperationValue(ta.getBatteryTemperature(), trace.startedAt)
+							&& isPostOperationValue(ta.getBatteryInternalResistance(), trace.startedAt)) {
+						successful.add(unitId);
+					}
+				} catch (Exception e) {
+					// Read evidence is diagnostic only. A resolved replacement object is
+					// still component-availability evidence when one of its channels fails.
 				}
 			} catch (Exception e) {
-				componentsAvailable = false;
+				taComponentsAvailable = false;
 			}
 		}
-		if (componentsAvailable && trace.componentsAvailableAt == null) trace.componentsAvailableAt = now;
-		if (trace.componentAvailabilityObserved && !trace.componentsPreviouslyAvailable && componentsAvailable) {
-			trace.restartCount++;
-		}
-		trace.componentAvailabilityObserved = true;
-		trace.componentsPreviouslyAvailable = componentsAvailable;
 		if (!successful.isEmpty() && trace.firstTaReadAt == null) trace.firstTaReadAt = now;
 		if (!failed.equals(trace.lastFailedTaIds) && !failed.isEmpty()) trace.observedFailureCount++;
 		trace.lastFailedTaIds = failed;
 		trace.successfulTaIds = successful;
 		trace.failedTaIds = failed;
 
+		var tcAvailable = false;
 		try {
 			var componentId = "bmsHuasuTc-" + trace.definition.id();
 			BmsHuasuTc tc = this.componentManager.getComponent(componentId);
 			if (trace.isInitialComponent(componentId, tc)) {
 				trace.tcState = "PENDING";
-				return;
-			}
-			if (tc instanceof ModbusComponent modbus && modbus.getModbusCommunicationFailed()) {
-				trace.tcState = "FAILED";
-				trace.observedFailureCount += trace.tcFailed ? 0 : 1;
-				trace.tcFailed = true;
-			} else if (isPostOperationValue(tc.getStringCurrent(), trace.startedAt)
-					&& isPostOperationValue(tc.getAmbientTemperature(), trace.startedAt)) {
-				trace.tcState = "SUCCESS";
-				trace.tcFailed = false;
-				if (trace.firstTcReadAt == null) trace.firstTcReadAt = now;
 			} else {
-				trace.tcState = "PENDING";
+				tcAvailable = true;
+				availableComponents.put(componentId, tc);
+				try {
+					if (tc instanceof ModbusComponent modbus && modbus.getModbusCommunicationFailed()) {
+						trace.tcState = "FAILED";
+						trace.observedFailureCount += trace.tcFailed ? 0 : 1;
+						trace.tcFailed = true;
+					} else if (isPostOperationValue(tc.getStringCurrent(), trace.startedAt)
+							&& isPostOperationValue(tc.getAmbientTemperature(), trace.startedAt)) {
+						trace.tcState = "SUCCESS";
+						trace.tcFailed = false;
+						if (trace.firstTcReadAt == null) trace.firstTcReadAt = now;
+					} else {
+						trace.tcState = "PENDING";
+					}
+				} catch (Exception e) {
+					trace.tcState = "PENDING";
+				}
 			}
 		} catch (Exception e) {
 			trace.tcState = "PENDING";
 		}
 
+		BmsStringCalculator calculator = null;
+		var calculatorAvailable = false;
 		try {
 			var componentId = "ctrlBmsHuasuCalc-" + trace.definition.id();
-			BmsStringCalculator calculator = this.componentManager.getComponent(componentId);
-			if (trace.isInitialComponent(componentId, calculator)) {
-				return;
-			}
-			var snapshot = calculator.latestSnapshot();
-			trace.calculatorFailureCount = calculator.consecutiveSnapshotFailures();
-			if (successful.size() == trace.definition.cellQty() && "SUCCESS".equals(trace.tcState)
-					&& trace.completeReadAt == null) {
-				trace.completeReadAt = now;
-				// A snapshot already present at this observation can predate the final
-				// successful component read. Require the following generation instead.
-				// A snapshot for another configuration is not part of this calculator
-				// generation and must not raise its sequence gate.
-				trace.minimumCalculatorSequence = snapshot == null
-						|| snapshot.configuredCellCount() != trace.definition.cellQty()
-								? 0 : snapshot.sequence() + 1;
-			}
-			if (snapshot != null && snapshot.configuredCellCount() == trace.definition.cellQty()
-					&& trace.completeReadAt != null && snapshot.capturedAt() >= trace.startedAt
-					&& snapshot.sequence() >= trace.minimumCalculatorSequence) {
-				if (trace.calculatorSnapshotAt == null) trace.calculatorSnapshotAt = now;
-				if (trace.completeReadAt != null) {
-					trace.complete = true;
-				}
+			calculator = this.componentManager.getComponent(componentId);
+			if (!trace.isInitialComponent(componentId, calculator)) {
+				calculatorAvailable = true;
+				availableComponents.put(componentId, calculator);
 			}
 		} catch (Exception e) {
 			// Activation is itself a measured pending phase, not an error to create.
+		}
+
+		var componentsAvailable = taComponentsAvailable && tcAvailable && calculatorAvailable;
+		var componentSetChanged = componentsAvailable && !trace.hasSameAvailableComponents(availableComponents);
+		var becameAvailable = componentsAvailable
+				&& (!trace.componentsPreviouslyAvailable || componentSetChanged);
+		if (componentsAvailable && trace.componentsAvailableAt == null) trace.componentsAvailableAt = now;
+		if (trace.componentAvailabilityObserved && becameAvailable) trace.restartCount++;
+		if (!componentsAvailable || becameAvailable) {
+			trace.snapshotGateEstablished = false;
+			trace.lastObservedCalculatorSequence = null;
+		}
+		trace.componentAvailabilityObserved = true;
+		trace.componentsPreviouslyAvailable = componentsAvailable;
+		trace.availableComponents = componentsAvailable ? Map.copyOf(availableComponents) : Map.of();
+
+		BmsStringSnapshot snapshot = null;
+		var snapshotReadSucceeded = false;
+		if (calculatorAvailable) {
+			try {
+				snapshot = calculator.latestSnapshot();
+				snapshotReadSucceeded = true;
+				trace.calculatorFailureCount = calculator.consecutiveSnapshotFailures();
+			} catch (Exception e) {
+				// A resolved calculator can still be between activation and its first cycle.
+			}
+		}
+		var establishedSnapshotGate = false;
+		if (componentsAvailable && !trace.snapshotGateEstablished && snapshotReadSucceeded) {
+			// The snapshot visible when all replacement objects first resolve may have
+			// been published before that readiness boundary. Require the next matching
+			// calculator generation. If the snapshot cannot be inspected at that
+			// boundary, the first later observation establishes (but cannot pass) the
+			// barrier. A mismatched snapshot does not raise the sequence threshold.
+			trace.minimumCalculatorSequence = snapshot == null
+					|| snapshot.configuredCellCount() != trace.definition.cellQty()
+							? 0 : snapshot.sequence() + 1;
+			trace.snapshotGateEstablished = true;
+			establishedSnapshotGate = true;
+		}
+		if (componentsAvailable && trace.snapshotGateEstablished && !establishedSnapshotGate && snapshot != null
+				&& trace.lastObservedCalculatorSequence != null
+				&& snapshot.sequence() < trace.lastObservedCalculatorSequence.longValue()) {
+			// A retained calculator resets its local sequence in @Modified. Rebase the
+			// barrier on the first inspectable post-reset snapshot and require one more
+			// publication, rather than waiting forever for the old higher sequence.
+			trace.minimumCalculatorSequence = snapshot.sequence() + 1;
+			establishedSnapshotGate = true;
+		}
+		if (snapshot != null && snapshot.configuredCellCount() == trace.definition.cellQty()) {
+			trace.lastObservedCalculatorSequence = snapshot.sequence();
+		}
+		if (successful.size() == trace.definition.cellQty() && "SUCCESS".equals(trace.tcState)
+				&& trace.completeReadAt == null) {
+			trace.completeReadAt = now;
+		}
+		if (!trace.complete && componentsAvailable && trace.snapshotGateEstablished && !establishedSnapshotGate
+				&& snapshot != null
+				&& snapshot.configuredCellCount() == trace.definition.cellQty()
+				&& snapshot.capturedAt() >= trace.startedAt
+				&& snapshot.sequence() >= trace.minimumCalculatorSequence) {
+			if (trace.calculatorSnapshotAt == null) trace.calculatorSnapshotAt = now;
+			trace.complete = true;
 		}
 	}
 
@@ -206,7 +272,10 @@ public class BmsStringReadinessDiagnostics {
 		private int observedFailureCount;
 		private boolean componentAvailabilityObserved;
 		private boolean componentsPreviouslyAvailable;
+		private Map<String, Object> availableComponents = Map.of();
+		private boolean snapshotGateEstablished;
 		private long minimumCalculatorSequence;
+		private Long lastObservedCalculatorSequence;
 		private int restartCount;
 
 		private MutableTrace(String operationId, BmsStringModels.Definition definition, String operation, long generation,
@@ -221,6 +290,18 @@ public class BmsStringReadinessDiagnostics {
 
 		private boolean isInitialComponent(String componentId, Object component) {
 			return this.initialComponents.get(componentId) == component;
+		}
+
+		private boolean hasSameAvailableComponents(Map<String, Object> current) {
+			if (this.availableComponents.size() != current.size()) {
+				return false;
+			}
+			for (var entry : current.entrySet()) {
+				if (this.availableComponents.get(entry.getKey()) != entry.getValue()) {
+					return false;
+				}
+			}
+			return true;
 		}
 
 		private Trace freeze() {

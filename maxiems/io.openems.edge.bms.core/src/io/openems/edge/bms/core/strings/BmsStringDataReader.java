@@ -27,6 +27,13 @@ public class BmsStringDataReader {
 	private BmsStringReadinessDiagnostics readinessDiagnostics;
 
 	public Detail read(Definition definition) {
+		// Advance readiness before taking the response snapshot. If the calculator
+		// publishes the qualifying generation between these two reads, the volatile
+		// snapshot read below can only return that generation or a later one. Reading
+		// in the opposite order could mark readiness complete with a newer snapshot
+		// and then expose the pre-barrier snapshot already captured for this response.
+		var readinessTrace = this.readinessDiagnostics.read(definition.stringIndex());
+		var readinessPending = readinessTrace != null && !readinessTrace.complete();
 		BmsStringCalculator calculator = null;
 		BmsStringSnapshot snapshot = null;
 		try {
@@ -37,8 +44,6 @@ public class BmsStringDataReader {
 			// The API remains available while the per-string calculator activates.
 		}
 
-		var readinessTrace = this.readinessDiagnostics.read(definition.stringIndex());
-		var readinessPending = readinessTrace != null && !readinessTrace.complete();
 		var snapshotCellCountMismatch = snapshot != null && snapshot.configuredCellCount() != definition.cellQty();
 		var usableSnapshot = readinessPending || snapshotCellCountMismatch ? null : snapshot;
 		var cells = new ArrayList<CellData>(definition.cellQty());

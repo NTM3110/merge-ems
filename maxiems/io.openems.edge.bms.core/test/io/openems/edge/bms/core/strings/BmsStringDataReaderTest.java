@@ -100,6 +100,39 @@ public class BmsStringDataReaderTest {
 	}
 
 	@Test
+	public void readsSnapshotAfterReadinessCanComplete() throws Exception {
+		var snapshots = new BmsStringSnapshot[] { snapshotWithVoltage(1, 1d) };
+		var calculator = proxy(BmsStringCalculator.class, (method, arguments) -> switch (method) {
+		case "latestSnapshot" -> snapshots[0];
+		case "cellCutoffVoltage" -> 2.5d;
+		case "cellFloatVoltage" -> 3.5d;
+		case "ratedResistanceUohm", "consecutiveSnapshotFailures" -> 0;
+		case "lastCalculationError" -> null;
+		default -> null;
+		});
+		var componentManager = proxy(ComponentManager.class,
+				(method, arguments) -> "getComponent".equals(method) ? calculator : null);
+		var readiness = new BmsStringReadinessDiagnostics() {
+			@Override
+			public synchronized Trace read(int stringIndex) {
+				snapshots[0] = snapshotWithVoltage(2, 2d);
+				return new Trace("operation", stringIndex, 1, "UPDATE", 1, "modbus0",
+						System.currentTimeMillis(), null, null, null, null, null, null, true,
+						List.of(), List.of(1), List.of(), "PENDING", 0, 0, 0);
+			}
+		};
+		var reader = new BmsStringDataReader();
+		setField(reader, "componentManager", componentManager);
+		setField(reader, "readinessDiagnostics", readiness);
+
+		var detail = reader.read(definition(1));
+
+		assertTrue(detail.active());
+		assertEquals(Double.valueOf(2d), detail.cellsData().get(0).voltage());
+		assertEquals(Long.valueOf(2), detail.calculationStatus().snapshotSequence());
+	}
+
+	@Test
 	public void readinessRequiresPostOperationValuesAndMatchingSnapshot() throws Exception {
 		var taValues = new Value<?>[] { new Value<Integer>(null, 2200), new Value<Integer>(null, 250),
 				new Value<Integer>(null, 100) };
@@ -157,23 +190,48 @@ public class BmsStringDataReaderTest {
 		case "getAmbientTemperature" -> tcValues[1];
 		default -> null;
 		});
-		calculatorComponent[0] = proxy(BmsStringCalculator.class,
-				(method, arguments) -> "latestSnapshot".equals(method) ? snapshot[0] : 0);
+		calculatorComponent[0] = proxy(BmsStringCalculator.class, (method, arguments) -> switch (method) {
+		case "latestSnapshot" -> snapshot[0];
+		case "cellCutoffVoltage" -> 2.5d;
+		case "cellFloatVoltage" -> 3.5d;
+		case "ratedResistanceUohm", "consecutiveSnapshotFailures" -> 0;
+		case "lastCalculationError" -> null;
+		default -> null;
+		});
 		var mismatched = diagnostics.read(1);
 
 		assertFalse(mismatched.complete());
 		assertTrue(mismatched.completeReadAt() != null);
-		snapshot[0] = snapshot(0, 1);
+		snapshot[0] = snapshot(0, 1, "DATA_UNAVAILABLE");
 		var complete = diagnostics.read(1);
 
 		assertTrue(complete.complete());
+		var reader = new BmsStringDataReader();
+		setField(reader, "componentManager", componentManager);
+		setField(reader, "readinessDiagnostics", diagnostics);
+		var detail = reader.read(definition(1));
+		assertTrue(detail.active());
+		assertEquals(Double.valueOf(2.2d), detail.cellsData().get(0).voltage());
+		assertEquals("DATA_UNAVAILABLE", detail.cellsData().get(0).availabilityWarning());
 	}
 
 	private static BmsStringSnapshot snapshot(long sequence, int configuredCellCount) {
+		return snapshot(sequence, configuredCellCount, null);
+	}
+
+	private static BmsStringSnapshot snapshot(long sequence, int configuredCellCount, String availabilityWarning) {
 		return new BmsStringSnapshot(sequence, System.currentTimeMillis(), configuredCellCount,
 				25d, 1d, 50d, 90d, 2.2d, 2.2d, 25d, 100d,
 				2.2d, 1, 2.1d, 1, 26d, 1, 24d, 1, 110, 1, 90, 1,
-				Map.of(1, new BmsStringSnapshot.Cell(1, 2.2d, 25d, 100, 50d, 90d, 0.001d, null)), null);
+				Map.of(1, new BmsStringSnapshot.Cell(1, 2.2d, 25d, 100, 50d, 90d, 0.001d,
+						availabilityWarning)), null);
+	}
+
+	private static BmsStringSnapshot snapshotWithVoltage(long sequence, double voltage) {
+		return new BmsStringSnapshot(sequence, System.currentTimeMillis(), 1,
+				25d, 1d, 50d, 90d, voltage, voltage, 25d, 100d,
+				voltage, 1, voltage, 1, 25d, 1, 25d, 1, 100, 1, 100, 1,
+				Map.of(1, new BmsStringSnapshot.Cell(1, voltage, 25d, 100, 50d, 90d, 0.001d, null)), null);
 	}
 
 	private static void setField(Object target, String name, Object value) throws Exception {

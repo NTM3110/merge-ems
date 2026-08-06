@@ -21,7 +21,10 @@
 
 ## Correctness Response
 
-- Require replacement component identity and post-operation channel timestamps.
+- Require replacement TA, TC, and calculator object identities before exposing
+  a subsequent matching-shape snapshot; keep post-operation channel timestamps
+  as read-coverage diagnostics rather than the exposure barrier.
 - Require calculator snapshot cell count to match the active definition.
-- Hide all live values while the current readiness trace is incomplete or the snapshot shape is mismatched.
+- Hide live values until the replacement component set is available and a
+  subsequent matching-shape snapshot is accepted.
 - Preserve lifecycle and Modbus behavior until a separate optimization is designed and tested.

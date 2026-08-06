@@ -14,6 +14,7 @@ release_root="$repo_root/releases/maxiems-deploy-$version"
 edge_jar="$repo_root/maxiems/build/openems-edge.jar"
 ui_dist="$repo_root/maxicom-bms-svelte/dist"
 deployment_assets=(
+    "$repo_root/release.txt"
     "$repo_root/deploy/config-seed/Bridge/Modbus/Serial/10f3b19d-e5d4-48d1-86b8-94f102874c61.config"
     "$repo_root/deploy/config-seed/Bridge/Modbus/Serial/9215b552-d840-48de-aeb9-cc142680c35a.config"
     "$repo_root/deploy/config-seed/Bridge/Modbus/Serial/4b32d79b-2d24-43ea-89a1-68e16b322ab8.config"
@@ -76,6 +77,7 @@ printf 'Building static BMS UI...\n'
 [[ -d "$ui_dist" ]] || { printf 'UI build directory was not produced: %s\n' "$ui_dist" >&2; exit 1; }
 
 mkdir -p "$release_root"/{edge,ui,helpers}
+install -m 0644 "$repo_root/release.txt" "$release_root/release.txt"
 install -m 0644 "$edge_jar" "$release_root/edge/openems-edge.jar"
 cp -a "$ui_dist/." "$release_root/ui/"
 install -m 0750 "$repo_root/maxiems/scripts/netcfg.sh" "$release_root/helpers/maxiems-netcfg"
