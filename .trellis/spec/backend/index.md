@@ -20,6 +20,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
 | [BMS String Readiness](./bms-string-readiness.md) | Authenticated lifecycle readiness diagnostics contract | Active |
+| [BMS Modbus/TCP](./bms-modbus-tcp.md) | Fixed BMS snapshot Modbus input-register contract | Active |
 
 ---
 
