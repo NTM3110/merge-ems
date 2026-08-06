@@ -319,6 +319,15 @@ port=I"8085"
 service.factoryPid="Controller.Api.Websocket"
 service.pid="Controller.Api.Websocket.maxiems-bms"
 '''
+elif kind == "bms-modbus":
+    text = '''alias="BMS Modbus/TCP Server"
+enabled=B"true"
+id="ctrlBmsModbusTcp0"
+port=I"1502"
+service.factoryPid="Controller.Bms.ModbusTcp"
+service.pid="Controller.Bms.ModbusTcp.maxiems-bms"
+unitId=I"1"
+'''
 else:
     raise SystemExit(f"Unknown bootstrap config kind: {kind}")
 fd, temporary = tempfile.mkstemp(prefix=".maxiems-bootstrap-", dir=path.parent)
@@ -426,6 +435,7 @@ fi
 write_bootstrap_config_if_missing /etc/maxiems/config/io/openems/edge/bms/platform/persistence/BmsDatabaseImpl.config database
 write_bootstrap_config_if_missing /etc/maxiems/config/io/openems/edge/bms/platform/auth/PlatformAuthenticationServiceImpl.config authentication
 write_bootstrap_config_if_missing /etc/maxiems/config/Controller/Api/Websocket/maxiems-bms.config websocket
+write_bootstrap_config_if_missing /etc/maxiems/config/Controller/BmsModbusTcp/maxiems-bms.config bms-modbus
 
 for helper in maxiems-netcfg maxiems-wifi maxiems-gpio maxiems-keyboard; do
 	install -m 0750 -o root -g openems "$target/helpers/$helper" "/usr/local/sbin/$helper"
