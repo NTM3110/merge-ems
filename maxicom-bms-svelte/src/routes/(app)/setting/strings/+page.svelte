@@ -15,15 +15,30 @@
         StringFormData,
     } from "$lib/interfaces/string.interface";
     import { showToast } from "$lib/services/toast.store";
+    import { DEFAULT_SITE_NAME, getSiteName } from "$lib/services/site";
 
     let isLoading = $state(true);
-    let siteName = $state("Site");
+    let siteName = $state(DEFAULT_SITE_NAME);
     let isFormOpen = $state(false);
     let selectedString: BatteryString | null = $state(null);
 
     onMount(async () => {
         isLoading = true;
-        await loadStringsFromApi();
+        try {
+            const [, loadedSiteName] = await Promise.all([
+                loadStringsFromApi(),
+                getSiteName(),
+            ]);
+            siteName = loadedSiteName;
+        } catch (error) {
+            console.error("Failed to load string settings", error);
+            showToast(
+                error instanceof Error
+                    ? error.message
+                    : "Failed to load string settings",
+                "error",
+            );
+        }
         isLoading = false;
     });
 

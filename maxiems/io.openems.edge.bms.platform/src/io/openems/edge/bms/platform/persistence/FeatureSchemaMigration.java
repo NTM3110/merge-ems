@@ -13,6 +13,7 @@ final class FeatureSchemaMigration {
 	static void migrate(BmsDatabase database) throws SQLException {
 		try (var connection = database.getConnection(); var statement = connection.createStatement()) {
 			connection.setAutoCommit(false);
+			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS string_index INTEGER");
 			execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.site_setting (
 					setting_key VARCHAR(128) PRIMARY KEY,
@@ -72,29 +73,46 @@ final class FeatureSchemaMigration {
 					current_a NUMERIC, used_ah NUMERIC, nominal_capacity_ah NUMERIC, baseline_reference_ah NUMERIC, computed_soh NUMERIC,
 					endpoint_reached BOOLEAN NOT NULL DEFAULT FALSE, status VARCHAR(32) NOT NULL,
 					automatic_mode BOOLEAN NOT NULL DEFAULT FALSE, active_baseline BOOLEAN NOT NULL DEFAULT FALSE,
-					automatic_start_current_a NUMERIC, sample_interval_seconds INTEGER NOT NULL DEFAULT 1800,
+					automatic_start_current_a NUMERIC, automatic_stop_current_a NUMERIC,
+					sample_interval_seconds INTEGER NOT NULL DEFAULT 1800,
 					time_scale_factor NUMERIC NOT NULL DEFAULT 1, invalid_sample_count INTEGER NOT NULL DEFAULT 0,
 					last_sample_at TIMESTAMPTZ, failure_reason VARCHAR(512), start_time TIMESTAMPTZ NOT NULL, end_time TIMESTAMPTZ,
-					created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+					current_direction VARCHAR(16), raw_current_a NUMERIC, domain_current_a NUMERIC,
+					current_provenance VARCHAR(32), created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+					updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 				)
 				""");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS baseline_reference_ah NUMERIC");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS nominal_capacity_ah NUMERIC");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS endpoint_reached BOOLEAN NOT NULL DEFAULT FALSE");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS automatic_start_current_a NUMERIC");
+			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS automatic_stop_current_a NUMERIC");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS sample_interval_seconds INTEGER NOT NULL DEFAULT 1800");
 			execute(statement, "ALTER TABLE bms.discharge_event ALTER COLUMN sample_interval_seconds SET DEFAULT 1800");
 			execute(statement, "UPDATE bms.discharge_calibration_config SET sample_interval_seconds=1800,updated_at=now() WHERE id=1 AND sample_interval_seconds=60");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS time_scale_factor NUMERIC NOT NULL DEFAULT 1");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS invalid_sample_count INTEGER NOT NULL DEFAULT 0");
 			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS last_sample_at TIMESTAMPTZ");
+			// Deliberately nullable: rows created before this migration retain unknown
+			// current semantics and must not be silently reinterpreted.
+			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS current_direction VARCHAR(16)");
+			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS raw_current_a NUMERIC");
+			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS domain_current_a NUMERIC");
+			execute(statement, "ALTER TABLE bms.discharge_event ADD COLUMN IF NOT EXISTS current_provenance VARCHAR(32)");
 			execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.discharge_sample (
 					id BIGSERIAL PRIMARY KEY, event_id BIGINT NOT NULL REFERENCES bms.discharge_event(id) ON DELETE CASCADE,
 					sample_time TIMESTAMPTZ NOT NULL, avg_voltage_v NUMERIC, current_a NUMERIC,
-					delta_seconds NUMERIC, used_ah NUMERIC, temperature_c NUMERIC
+					delta_seconds NUMERIC, used_ah NUMERIC, temperature_c NUMERIC,
+					raw_current_a NUMERIC, domain_current_a NUMERIC, current_direction VARCHAR(16),
+					current_provenance VARCHAR(32), sample_valid BOOLEAN
 				)
 				""");
+			execute(statement, "ALTER TABLE bms.discharge_sample ADD COLUMN IF NOT EXISTS raw_current_a NUMERIC");
+			execute(statement, "ALTER TABLE bms.discharge_sample ADD COLUMN IF NOT EXISTS domain_current_a NUMERIC");
+			execute(statement, "ALTER TABLE bms.discharge_sample ADD COLUMN IF NOT EXISTS current_direction VARCHAR(16)");
+			execute(statement, "ALTER TABLE bms.discharge_sample ADD COLUMN IF NOT EXISTS current_provenance VARCHAR(32)");
+			execute(statement, "ALTER TABLE bms.discharge_sample ADD COLUMN IF NOT EXISTS sample_valid BOOLEAN");
 			execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.soc_voltage_curve (
 					id BIGSERIAL PRIMARY KEY, string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
@@ -133,6 +151,13 @@ final class FeatureSchemaMigration {
 				)
 				""");
 			execute(statement, "CREATE INDEX IF NOT EXISTS measurement_hourly_string_metric_time ON bms.measurement_hourly(string_id, metric, hour_start DESC)");
+			execute(statement, """
+				CREATE TABLE IF NOT EXISTS bms.email_alert_event (
+					event_key VARCHAR(256) PRIMARY KEY, active BOOLEAN NOT NULL,
+					last_sent_at TIMESTAMPTZ, last_delivery_status VARCHAR(16) NOT NULL,
+					updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+				)
+				""");
 			execute(statement, "INSERT INTO bms.schema_version(version) VALUES (2) ON CONFLICT DO NOTHING");
 			connection.commit();
 			LoggerFactory.getLogger(FeatureSchemaMigration.class).info("MaxiEMS BMS feature schema is ready.");

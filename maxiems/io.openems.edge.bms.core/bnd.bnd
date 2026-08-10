@@ -20,6 +20,7 @@ Export-Package: \
 	io.openems.edge.bms.core.auth,\
 	io.openems.edge.bms.core.calculation,\
 	io.openems.edge.bms.core.maintenance,\
+	io.openems.edge.bms.core.keyboard,\
 	io.openems.edge.bms.core.network,\
 	io.openems.edge.bms.core.serial,\
 	io.openems.edge.bms.core.system,\

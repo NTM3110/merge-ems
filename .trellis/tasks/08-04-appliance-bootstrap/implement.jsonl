@@ -1,0 +1,3 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Deployment-release contracts, immutable versioning, service validation, and kiosk preservation constrain the bootstrap changes."}
+{"file":".trellis/tasks/08-04-appliance-bootstrap/prd.md","reason":"Defines PostgreSQL/bootstrap credentials, upgrade compatibility, diagnostics, and acceptance criteria."}
+{"file":".trellis/tasks/08-04-appliance-bootstrap/design.md","reason":"Defines package, PostgreSQL, ConfigAdmin, Edge migration, and retained-log ownership boundaries."}

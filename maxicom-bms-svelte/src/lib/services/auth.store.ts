@@ -10,7 +10,7 @@ const initialLoggedIn = browser && sessionStorage.getItem(SESSION_KEY) === 'true
 	&& !!sessionStorage.getItem(TOKEN_KEY);
 export const isLoggedIn = writable<boolean>(initialLoggedIn);
 
-function token(): string | null {
+export function sessionToken(): string | null {
 	return browser ? sessionStorage.getItem(TOKEN_KEY) : null;
 }
 
@@ -53,7 +53,7 @@ export async function login(username: string, password: string): Promise<boolean
 }
 
 export function logout(): void {
-	const currentToken = token();
+    const currentToken = sessionToken();
 	if (currentToken) {
 		void openemsRpc('platformLogout', { token: currentToken }).catch(error => {
 			console.warn('OpenEMS logout could not be sent:', error);
@@ -63,7 +63,7 @@ export function logout(): void {
 }
 
 export async function changePassword(oldPass: string, newPass: string): Promise<boolean> {
-	const currentToken = token();
+    const currentToken = sessionToken();
 	if (!currentToken) {
 		showToast('Your session has expired. Please sign in again.', 'error');
 		return false;

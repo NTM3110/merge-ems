@@ -117,8 +117,8 @@ export function getAllPortDefinitions() {
     return [...allPortDefinitions];
 }
 
-export async function addSerialPort(formData: SerialFormData & { portId?: string }) {
-    throw new Error('Creating new serial bridges is not enabled yet. Configure the bridge in OpenEMS first.');
+export async function addSerialPort(formData: SerialFormData & { portId?: string }): Promise<SerialPortConfig> {
+	throw new Error('Creating new serial bridges is not enabled yet. Configure the bridge in OpenEMS first.');
 }
 
 export async function updateSerialPort(portId: string, formData: SerialFormData) {
@@ -161,13 +161,8 @@ export async function deleteSerialPort(portId: string) {
 }
 
 export async function getNetworkConfigs(): Promise<NetworkConfig[]> {
-    try {
-        const response = await openemsRpc<{ networks?: unknown }>('bms.tools.network.list', { token: token() });
-        return Array.isArray(response.networks) ? response.networks as NetworkConfig[] : [];
-    } catch (err) {
-        console.error('Error getting network configs:', err);
-        return [];
-    }
+	const response = await openemsRpc<{ networks?: unknown }>('bms.tools.network.list', { token: token() });
+	return Array.isArray(response.networks) ? response.networks as NetworkConfig[] : [];
 }
 
 export async function saveNetworkConfig(config: NetworkConfig): Promise<NetworkConfig> {

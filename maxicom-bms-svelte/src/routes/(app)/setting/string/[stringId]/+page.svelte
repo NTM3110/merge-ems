@@ -5,7 +5,9 @@
         stringsLoaded,
         isLoadingFromApi,
         loadStringConfig,
+        getStringReadiness,
     } from "$lib/services/battery-string";
+    import type { StringReadinessTrace } from "$lib/services/battery-string";
     import { getSummaryData, getCellsData } from "$lib/services/openmuc";
     import { onDestroy } from "svelte";
     import type { Subscription } from "rxjs";
@@ -68,6 +70,21 @@
     let activeTab = $state("vol-rst");
     let visibleCellCount = $state(20);
     let renderInterval: any;
+    let readinessPoll: ReturnType<typeof setInterval> | null = null;
+    let readinessTrace: StringReadinessTrace | null = $state(null);
+
+    async function refreshReadiness() {
+        if (!stringIndex) return;
+        try {
+            readinessTrace = await getStringReadiness(stringIndex);
+            if (readinessTrace?.complete && readinessPoll) {
+                clearInterval(readinessPoll);
+                readinessPoll = null;
+            }
+        } catch (error) {
+            console.warn("Failed to load string readiness diagnostics", error);
+        }
+    }
 
     function cellAlarmReasons(cell: CellData): string[] {
         return batteryString ? getCellAlarmReasons(cell, batteryString) : [];
@@ -92,6 +109,16 @@
                 isDirectLoading = false;
             });
         }
+    });
+
+    $effect(() => {
+        if (!stringIndex) return;
+        refreshReadiness();
+        readinessPoll = setInterval(refreshReadiness, 2000);
+        return () => {
+            if (readinessPoll) clearInterval(readinessPoll);
+            readinessPoll = null;
+        };
     });
 
     // Effect to subscribe to data when batteryString becomes available
@@ -180,6 +207,7 @@
         tempIrChart?.destroy();
         socSohChart?.destroy();
         clearInterval(renderInterval);
+        if (readinessPoll) clearInterval(readinessPoll);
     });
 
     /**
@@ -387,6 +415,15 @@
         if (!Number.isFinite(n)) return "-";
         return n.toFixed(digits);
     }
+    function readinessElapsed(): string {
+        if (!readinessTrace) return "";
+        const end = readinessTrace.calculatorSnapshotAt ?? Date.now();
+        return `${((end - readinessTrace.startedAt) / 1000).toFixed(1)} s`;
+    }
+    function readinessPhaseElapsed(timestamp: number | null): string {
+        if (!readinessTrace || timestamp === null) return "pending";
+        return `${((timestamp - readinessTrace.startedAt) / 1000).toFixed(1)} s`;
+    }
     function getActiveTabLabel() {
         return activeTab === "vol-rst"
             ? "voltage_resistance"
@@ -488,6 +525,22 @@
                 <span>Back to list</span>
             </a>
         </div>
+        {#if readinessTrace}
+            <div class:alert-warning={!readinessTrace.complete} class:alert-success={readinessTrace.complete} class="alert" role="status">
+                <strong>Readiness diagnostic ({readinessTrace.operation})</strong> — {readinessTrace.complete ? "complete" : "measuring"} after {readinessElapsed()}.
+                TA: {readinessTrace.successfulTaIds.length}/{readinessTrace.expectedCellCount} successful;
+                TC: {readinessTrace.tcState}.
+                {#if readinessTrace.pendingTaIds.length > 0} Pending TA IDs: {readinessTrace.pendingTaIds.join(', ')}.{/if}
+                {#if readinessTrace.failedTaIds.length > 0} Failed TA IDs: {readinessTrace.failedTaIds.join(', ')}.{/if}
+                {#if readinessTrace.configAdminCompletedAt === null} ConfigAdmin is still pending.{/if}
+                <div class="mt-1 small">
+                    ConfigAdmin: {readinessPhaseElapsed(readinessTrace.configAdminCompletedAt)};
+                    first TA/TC read: {readinessPhaseElapsed(readinessTrace.firstTaReadAt)} / {readinessPhaseElapsed(readinessTrace.firstTcReadAt)};
+                    complete reads: {readinessPhaseElapsed(readinessTrace.completeReadAt)};
+                    calculator snapshot: {readinessPhaseElapsed(readinessTrace.calculatorSnapshotAt)}.
+                </div>
+            </div>
+        {/if}
         {#if summary?.snapshotStale}
             <div class="alert alert-danger" role="alert">
                 Live BMS data is unavailable because the last snapshot is no longer fresh
@@ -587,6 +640,7 @@
                                 <tr>
                                     <th>String Vol (V)</th>
                                     <th>Curr (A)</th>
+                                    <th>AMBIENT TEMP (°C)</th>
                                     <th>String SoC (%)</th>
                                     <th>String SoH (%)</th>
                                     <th>Max Vol ID</th>
@@ -610,6 +664,7 @@
                                 <tr>
                                     <td>{summary.totalVoltage?.toFixed(3) ?? "N/A"}</td>
                                     <td>{summary.stringCurrent?.toFixed(3) ?? "N/A"}</td>
+                                    <td>{summary.ambientTemperature?.toFixed(1) ?? "N/A"}</td>
                                     <td>{summary.stringSoC?.toFixed(3) ?? "N/A"}</td>
                                     <td>{summary.stringSoH?.toFixed(3) ?? "N/A"}</td>
                                     <td>{summary.maxVolId ?? "N/A"}</td>

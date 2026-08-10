@@ -41,7 +41,11 @@ export interface SerialPortDefinition {
 export interface NetworkConfig {
     id: string; // Logical BMS port ID, e.g. 'wan0'
     name: string; // Display label, e.g. 'WAN 0'
-    interfaceName?: string; // Linux interface currently mapped to this WAN port
+    interfaceName: string; // Linux interface currently mapped to this WAN port
+    available: boolean;
+    connected: boolean;
+    status: string;
+    error?: string | null;
     ipAddress: string | null;
     subnetMask: string | null;
     gateway: string | null;

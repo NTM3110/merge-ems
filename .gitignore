@@ -1,0 +1,6 @@
+# OpenEMS runtime persistence and generated build output
+/maxiems/data/rrd4j/
+/maxiems/build/
+/maxicom-bms-svelte/.svelte-kit/
+/maxicom-bms-svelte/dist/
+/releases/

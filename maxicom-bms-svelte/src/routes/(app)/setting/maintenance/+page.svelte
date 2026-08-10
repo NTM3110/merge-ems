@@ -22,7 +22,6 @@
     interface IrTaskStatus {
         type?: string;
         state: string;
-        serialPort?: string;
         startId?: number;
         endId?: number;
         currentId?: number;
@@ -42,7 +41,6 @@
     interface TcTaskStatus {
         type?: string;
         state: string;
-        serialPort?: string;
         slaveId: number;
         running: boolean;
         exitCode?: number;
@@ -60,6 +58,13 @@
         successfulCurrentSamples: number;
         currentChanged: boolean;
         output: string[];
+    }
+
+    interface MaintenanceString {
+        stringIndex: number;
+        stringName: string;
+        cellQty: number;
+        startTaUnitId: number;
     }
 
     interface GpioOutputState {
@@ -93,22 +98,20 @@
     let showPasswordDialog = $state(false);
     let selectedNetwork = $state<WifiNetwork | null>(null);
     let wifiPassword = $state("");
+    let showWifiPassword = $state(false);
     let wifiStatus = $state<WifiStatus | null>(null);
     let fileInput: HTMLInputElement;
-    let irSerialPort = $state("/dev/ttyS1");
+    let maintenanceStrings = $state<MaintenanceString[]>([]);
     let maintenanceStringIndex = $state(1);
     let irStartId = $state(1);
     let irEndId = $state(108);
     let irStatus = $state<IrTaskStatus | null>(null);
     let irRequestRunning = $state(false);
     let irPollTimer: ReturnType<typeof setInterval> | undefined;
-    let tcSerialPort = $state("/dev/ttyS1");
     let tcTransformerRange = $state(5000);
     let tcCalibrationValue = $state(0);
     let tcStatus = $state<TcTaskStatus | null>(null);
     let tcRequestRunning = $state(false);
-    let tcConfiguredStringCount = $state<number | null>(null);
-    let tcStringCheckRunning = $state(false);
     let tcPollTimer: ReturnType<typeof setInterval> | undefined;
     let gpioAlarmStatus = $state<GpioAlarmStatus | null>(null);
     let gpioString1AlarmValue = $state(1);
@@ -124,7 +127,7 @@
         getIrStatus();
         getTcStatus();
         getGpioAlarmStatus();
-        refreshTcConfiguredStringCount();
+        loadMaintenanceStrings();
         irPollTimer = setInterval(getIrStatus, 2000);
         tcPollTimer = setInterval(getTcStatus, 1000);
         gpioPollTimer = setInterval(getGpioAlarmStatus, 2000);
@@ -297,8 +300,6 @@
     }
 
     function connectToNetwork(network: WifiNetwork) {
-        selectedNetwork = network;
-
         // If network is known (saved) or open (no security), try connecting directly
         if (
             network.known ||
@@ -308,8 +309,9 @@
             performConnection(network.ssid, network.bssid);
         } else {
             // Show password dialog for new secured networks
+            resetPasswordDialog();
+            selectedNetwork = network;
             showPasswordDialog = true;
-            wifiPassword = "";
         }
     }
 
@@ -341,19 +343,22 @@
 
     function handlePasswordSubmit() {
         if (selectedNetwork && wifiPassword) {
-            showPasswordDialog = false;
-            performConnection(
-                selectedNetwork.ssid,
-                selectedNetwork.bssid,
-                wifiPassword,
-            );
+            const { ssid, bssid } = selectedNetwork;
+            const password = wifiPassword;
+            resetPasswordDialog();
+            performConnection(ssid, bssid, password);
         }
     }
 
-    function cancelPasswordDialog() {
+    function resetPasswordDialog() {
         showPasswordDialog = false;
         selectedNetwork = null;
         wifiPassword = "";
+        showWifiPassword = false;
+    }
+
+    function cancelPasswordDialog() {
+        resetPasswordDialog();
     }
 
     function getSignalIcon(signal: number): string {
@@ -414,9 +419,17 @@
 
         irRequestRunning = true;
         try {
+            const startId = Number(irStartId);
+            const endId = Number(irEndId);
+            if (!Number.isInteger(startId) || !Number.isInteger(endId) || startId < 1 || endId > 247 || startId > 247 || endId < 1) {
+                throw new Error("Start ID and End ID must be whole numbers between 1 and 247.");
+            }
+            if (startId > endId) {
+                throw new Error("Start ID must be less than or equal to End ID.");
+            }
             const token = sessionStorage.getItem("maxiems-platform-token");
             if (!token) throw new Error("Your session has expired. Please sign in again.");
-            irStatus = await openemsRpc<IrTaskStatus>(action === "activate" ? "bms.tools.maintenance.irActivate" : "bms.tools.maintenance.irScan", { token, stringIndex: Number(maintenanceStringIndex) });
+            irStatus = await openemsRpc<IrTaskStatus>(action === "activate" ? "bms.tools.maintenance.irActivate" : "bms.tools.maintenance.irScan", { token, stringIndex: Number(maintenanceStringIndex), startId, endId });
             showToast("IR task started; polling on the selected bridge is temporarily paused.", "success");
         } catch (error: any) {
             showToast(`IR task failed: ${error.message}`, "error");
@@ -459,44 +472,56 @@
         }
     }
 
-    async function getConfiguredStringCount(): Promise<number> {
-        return 0; // Maintenance now uses an existing selected string and pauses its bridge safely.
+    async function getMaintenanceStrings(): Promise<MaintenanceString[]> {
+        const token = sessionStorage.getItem("maxiems-platform-token");
+        if (!token) throw new Error("Your session has expired. Please sign in again.");
+        const result = await openemsRpc<{ strings?: MaintenanceString[] }>("bms.tools.strings.list", { token });
+        return (result.strings ?? []).filter((value) =>
+            Number.isInteger(value.stringIndex) && value.stringIndex > 0 &&
+            Number.isInteger(value.cellQty) && value.cellQty > 0 &&
+            Number.isInteger(value.startTaUnitId),
+        );
     }
 
-    async function refreshTcConfiguredStringCount() {
-        tcStringCheckRunning = true;
-        try {
-            tcConfiguredStringCount = await getConfiguredStringCount();
-        } catch (error: any) {
-            tcConfiguredStringCount = null;
-            showToast(error.message || "Cannot verify string configuration", "error");
-        } finally {
-            tcStringCheckRunning = false;
-        }
+    function setMaintenanceString(stringIndex: number) {
+        const selected = maintenanceStrings.find((value) => value.stringIndex === stringIndex);
+        if (!selected) return;
+        maintenanceStringIndex = selected.stringIndex;
+        irStartId = selected.startTaUnitId;
+        irEndId = selected.startTaUnitId + selected.cellQty - 1;
     }
 
-    async function ensureTcActionAllowed() {
+    function handleMaintenanceStringChange(event: Event) {
+        setMaintenanceString(Number((event.currentTarget as HTMLSelectElement).value));
+    }
+
+    async function loadMaintenanceStrings() {
         try {
-            const count = await getConfiguredStringCount();
-            tcConfiguredStringCount = count;
-            if (count > 0) {
-                showToast(
-                    `Remove all configured strings before using Calibrate TC. Found ${count} string(s).`,
-                    "error",
-                );
-                return false;
-            }
-            return true;
+            const strings = await getMaintenanceStrings();
+            maintenanceStrings = strings;
+            const selected = strings.find((value) => value.stringIndex === maintenanceStringIndex) ?? strings[0];
+            if (selected) setMaintenanceString(selected.stringIndex);
         } catch (error: any) {
-            showToast(error.message || "Cannot verify string configuration", "error");
-            return false;
+            maintenanceStrings = [];
+            showToast(error.message || "Cannot load configured strings", "error");
         }
     }
 
     async function startTcTask(action: "read-range" | "write-range" | "read-current" | "calibrate") {
         if (tcStatus?.running) {
-            showToast("A TC task is already running", "error");
-            return;
+            const runningLabel = tcStatus.type || "task";
+            const shouldStop = confirm(
+                `Task ${runningLabel} is running. Stop it and start ${action}?`,
+            );
+            if (!shouldStop) return;
+            await stopTcTask(false);
+            tcRequestRunning = true;
+            const stopped = await waitForTcTaskStopped();
+            if (!stopped) {
+                showToast("Unable to stop the running TC task yet", "error");
+                tcRequestRunning = false;
+                return;
+            }
         }
 
         tcRequestRunning = true;
@@ -504,6 +529,15 @@
             const token = sessionStorage.getItem("maxiems-platform-token");
             if (!token) throw new Error("Your session has expired. Please sign in again.");
             const value = action === "write-range" ? Number(tcTransformerRange) : action === "calibrate" ? Number(tcCalibrationValue) : undefined;
+            if (value !== undefined && (!Number.isFinite(value) || !Number.isInteger(value))) {
+                throw new Error("TC value must be a whole number");
+            }
+            if (action === "write-range" && (value! < 0 || value! > 65535)) {
+                throw new Error("Transformer range must be between 0 and 65535");
+            }
+            if (action === "calibrate" && (value! < -32767 || value! > 32767)) {
+                throw new Error("Calibration adjustment must be between -32767 and 32767");
+            }
             tcStatus = await openemsRpc<TcTaskStatus>("bms.tools.maintenance.tc", { token, stringIndex: Number(maintenanceStringIndex), action: `tc-${action}`, ...(value === undefined ? {} : { value }) });
             showToast("TC maintenance started; polling on the selected bridge is temporarily paused.", "success");
         } catch (error: any) {
@@ -514,15 +548,30 @@
         }
     }
 
-    async function stopTcTask() {
+    async function waitForTcTaskStopped() {
+        for (let index = 0; index < 20; index++) {
+            await wait(500);
+            await getTcStatus();
+            if (!tcStatus?.running) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    async function stopTcTask(showMessage = true) {
         tcRequestRunning = true;
         try {
             const token = sessionStorage.getItem("maxiems-platform-token");
             if (!token) throw new Error("Your session has expired. Please sign in again.");
             tcStatus = await openemsRpc<TcTaskStatus>("bms.tools.maintenance.stop", { token });
-            showToast("Stop requested", "success");
+            if (showMessage) {
+                showToast("Stop requested", "success");
+            }
         } catch (error: any) {
-            showToast(`Stop failed: ${error.message}`, "error");
+            if (showMessage) {
+                showToast(`Stop failed: ${error.message}`, "error");
+            }
         } finally {
             tcRequestRunning = false;
             getTcStatus();
@@ -577,7 +626,7 @@
                     string2AlarmValue: Number(gpioString2AlarmValue),
                     string1Direction: gpioString1Direction,
                     string2Direction: gpioString2Direction,
-                
+
             });
             gpioAlarmStatus = result;
             gpioSettingsDirty = false;
@@ -603,9 +652,6 @@
         return state.alarm ? "Alarm" : "Normal";
     }
 
-    function tcActionDisabled() {
-        return tcRequestRunning || Boolean(tcStatus?.running) || tcStringCheckRunning || tcConfiguredStringCount !== 0;
-    }
 </script>
 
 <input
@@ -650,10 +696,7 @@
         </button>
         <button
             class:active={activeMaintenanceTab === "tc"}
-            onclick={() => {
-                activeMaintenanceTab = "tc";
-                refreshTcConfiguredStringCount();
-            }}
+            onclick={() => (activeMaintenanceTab = "tc")}
         >
             <i class="bi bi-sliders2-vertical"></i>
             Calibrate TC
@@ -861,11 +904,17 @@
                     <div class="ir-form-grid">
                         <label>
                             String
-                            <input type="number" min="1" bind:value={maintenanceStringIndex} use:kbd />
-                        </label>
-                        <label>
-                            Serial Port
-                            <input bind:value={irSerialPort} use:kbd />
+                            <select
+                                bind:value={maintenanceStringIndex}
+                                onchange={handleMaintenanceStringChange}
+                                disabled={maintenanceStrings.length === 0}
+                            >
+                                {#each maintenanceStrings as string}
+                                    <option value={string.stringIndex}>
+                                        String {string.stringIndex} — {string.stringName}
+                                    </option>
+                                {/each}
+                            </select>
                         </label>
                         <label>
                             Start ID
@@ -886,6 +935,12 @@
                             <div class="ir-status-line">
                                 <span>Task</span>
                                 <strong>{irStatus.type}</strong>
+                            </div>
+                        {/if}
+                        {#if irStatus?.startId !== undefined || irStatus?.endId !== undefined}
+                            <div class="ir-status-line">
+                                <span>Requested range</span>
+                                <strong>{irStatus?.startId ?? "-"} – {irStatus?.endId ?? "-"}</strong>
                             </div>
                         {/if}
                         {#if irStatus?.running && irStatus.type === "activate"}
@@ -973,29 +1028,20 @@
                         from 400004 / 0x0003.
                     </p>
 
-                    {#if tcConfiguredStringCount === null}
-                        <div class="tc-warning">
-                            <i class="bi bi-exclamation-triangle"></i>
-                            Cannot verify whether battery strings exist. Refresh the check before running TC actions.
-                        </div>
-                    {:else if tcConfiguredStringCount > 0}
-                        <div class="tc-warning">
-                            <i class="bi bi-exclamation-triangle"></i>
-                            <div>
-                                <strong>{tcConfiguredStringCount} configured string(s) found.</strong>
-                                MaxiEMS pauses the selected string bridge while a maintenance task runs; its saved string configuration is preserved.
-                            </div>
-                        </div>
-                    {/if}
-
                     <div class="tc-form-grid">
                         <label>
                             String
-                            <input type="number" min="1" bind:value={maintenanceStringIndex} use:kbd />
-                        </label>
-                        <label>
-                            Serial Port
-                            <input bind:value={tcSerialPort} use:kbd />
+                            <select
+                                bind:value={maintenanceStringIndex}
+                                onchange={handleMaintenanceStringChange}
+                                disabled={maintenanceStrings.length === 0}
+                            >
+                                {#each maintenanceStrings as string}
+                                    <option value={string.stringIndex}>
+                                        String {string.stringIndex} — {string.stringName}
+                                    </option>
+                                {/each}
+                            </select>
                         </label>
                         <label>
                             Transformer Range
@@ -1034,7 +1080,7 @@
                                 <strong>{tcStatus.type}</strong>
                             </div>
                         {/if}
-                        {#if tcStatus?.running && (tcStatus.type === "read-current" || tcStatus.type === "calibrate")}
+                        {#if tcStatus?.running && (tcStatus.type === "tc-read-current" || tcStatus.type === "tc-calibrate")}
                             <div class="tc-status-line highlight">
                                 <span>Current Samples</span>
                                 <strong>{tcStatus.currentSampleIndex || 0} / 20</strong>
@@ -1059,12 +1105,12 @@
                         <div class="tc-value-card current">
                             <span>Latest Current</span>
                             <strong>{currentValueOrDash(tcStatus?.latestCurrentAmps)}</strong>
-                            <small>raw {hex16(tcStatus?.latestCurrentRaw)}</small>
+                            <small>raw {hex16(tcStatus?.latestCurrentRaw)} / signed {valueOrDash(tcStatus?.latestCurrentSignedRaw)}</small>
                         </div>
                         <div class="tc-value-card">
                             <span>Current Changed</span>
                             <strong>{tcStatus?.currentChanged ? "Yes" : "No"}</strong>
-                            <small>{tcStatus?.successfulCurrentSamples ?? 0} successful sample(s)</small>
+                            <small>{tcStatus?.successfulCurrentSamples ?? 0} successful sample(s); first signed {valueOrDash(tcStatus?.firstCurrentSignedRaw)}</small>
                         </div>
                     </div>
 
@@ -1076,16 +1122,8 @@
                 <div class="card-actions">
                     <button
                         class="btn-secondary"
-                        onclick={refreshTcConfiguredStringCount}
-                        disabled={tcStringCheckRunning}
-                    >
-                        <i class="bi bi-arrow-repeat"></i>
-                        {tcStringCheckRunning ? "Checking..." : "Check Strings"}
-                    </button>
-                    <button
-                        class="btn-secondary"
                         onclick={() => startTcTask("read-range")}
-                        disabled={tcActionDisabled()}
+                        disabled={tcRequestRunning}
                     >
                         <i class="bi bi-search"></i>
                         Read Range
@@ -1093,7 +1131,7 @@
                     <button
                         class="btn-secondary"
                         onclick={() => startTcTask("write-range")}
-                        disabled={tcActionDisabled()}
+                        disabled={tcRequestRunning}
                     >
                         <i class="bi bi-pencil-square"></i>
                         Write Range
@@ -1101,7 +1139,7 @@
                     <button
                         class="btn-primary"
                         onclick={() => startTcTask("read-current")}
-                        disabled={tcActionDisabled()}
+                        disabled={tcRequestRunning}
                     >
                         <i class="bi bi-activity"></i>
                         Read Current 20s
@@ -1109,14 +1147,14 @@
                     <button
                         class="btn-accent"
                         onclick={() => startTcTask("calibrate")}
-                        disabled={tcActionDisabled()}
+                        disabled={tcRequestRunning}
                     >
                         <i class="bi bi-check2-circle"></i>
                         Calibrate TC
                     </button>
                     <button
                         class="btn-warn"
-                        onclick={stopTcTask}
+                        onclick={() => stopTcTask()}
                         disabled={tcRequestRunning || !tcStatus?.running}
                     >
                         <i class="bi bi-stop-fill"></i>
@@ -1322,13 +1360,21 @@
                 <label for="wifi-password">Password</label>
                 <input
                     id="wifi-password"
-                    type="password"
+                    type={showWifiPassword ? "text" : "password"}
                     bind:value={wifiPassword}
                     onkeydown={(e) =>
                         e.key === "Enter" && handlePasswordSubmit()}
                     placeholder="Enter WiFi password"
                     use:kbd
                 />
+                <label class="show-password" for="show-wifi-password">
+                    <input
+                        id="show-wifi-password"
+                        type="checkbox"
+                        bind:checked={showWifiPassword}
+                    />
+                    <span>Show password</span>
+                </label>
             </div>
             <div class="dialog-actions">
                 <button class="btn-secondary" onclick={cancelPasswordDialog}
@@ -1550,11 +1596,33 @@
         font-weight: 600;
     }
 
-    .ir-form-grid input {
+    .ir-form-grid input,
+    .ir-form-grid select,
+    .tc-form-grid input,
+    .tc-form-grid select {
+        box-sizing: border-box;
+        height: 42px;
         padding: 10px 12px;
         border: 1px solid #d1d5db;
         border-radius: 6px;
         font-size: 0.95rem;
+        background: #ffffff;
+    }
+
+    .ir-form-grid input:focus,
+    .ir-form-grid select:focus,
+    .tc-form-grid input:focus,
+    .tc-form-grid select:focus {
+        outline: none;
+        border-color: var(--primary-color);
+    }
+
+    .ir-form-grid input:disabled,
+    .ir-form-grid select:disabled,
+    .tc-form-grid input:disabled,
+    .tc-form-grid select:disabled {
+        background: #f3f4f6;
+        color: #6b7280;
     }
 
     .ir-status-panel {
@@ -1699,18 +1767,6 @@
         color: #f97316;
     }
 
-    .tc-warning a {
-        display: inline-block;
-        margin-left: 6px;
-        color: var(--primary-color);
-        font-weight: 700;
-        text-decoration: none;
-    }
-
-    .tc-warning a:hover {
-        text-decoration: underline;
-    }
-
     .tc-form-grid {
         display: grid;
         grid-template-columns: minmax(220px, 2fr) minmax(170px, 1fr) minmax(120px, 1fr);
@@ -1725,18 +1781,6 @@
         color: #374151;
         font-size: 0.85rem;
         font-weight: 600;
-    }
-
-    .tc-form-grid input {
-        padding: 10px 12px;
-        border: 1px solid #d1d5db;
-        border-radius: 6px;
-        font-size: 0.95rem;
-    }
-
-    .tc-form-grid input:disabled {
-        background: #f3f4f6;
-        color: #6b7280;
     }
 
     .tc-status-panel {
@@ -2122,7 +2166,7 @@
         color: #555;
     }
 
-    .dialog-content input {
+    .dialog-content > input {
         width: 100%;
         padding: 10px;
         border: 1px solid #ddd;
@@ -2131,13 +2175,21 @@
         box-sizing: border-box;
     }
 
-    .dialog-content input:focus {
+    .dialog-content > input:focus {
         outline: none;
         border-color: var(--primary-color);
     }
 
-    .dialog-content input + label {
+    .dialog-content > input + label {
         margin-top: 12px;
+    }
+
+    .dialog-content label.show-password {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: fit-content;
+        cursor: pointer;
     }
 
     .dialog-actions {

@@ -23,8 +23,17 @@ public class BmsStringDataReader {
 
 	@Reference
 	private ComponentManager componentManager;
+	@Reference
+	private BmsStringReadinessDiagnostics readinessDiagnostics;
 
 	public Detail read(Definition definition) {
+		// Advance readiness before taking the response snapshot. If the calculator
+		// publishes the qualifying generation between these two reads, the volatile
+		// snapshot read below can only return that generation or a later one. Reading
+		// in the opposite order could mark readiness complete with a newer snapshot
+		// and then expose the pre-barrier snapshot already captured for this response.
+		var readinessTrace = this.readinessDiagnostics.read(definition.stringIndex());
+		var readinessPending = readinessTrace != null && !readinessTrace.complete();
 		BmsStringCalculator calculator = null;
 		BmsStringSnapshot snapshot = null;
 		try {
@@ -35,11 +44,15 @@ public class BmsStringDataReader {
 			// The API remains available while the per-string calculator activates.
 		}
 
+		var snapshotCellCountMismatch = snapshot != null && snapshot.configuredCellCount() != definition.cellQty();
+		var usableSnapshot = readinessPending || snapshotCellCountMismatch ? null : snapshot;
 		var cells = new ArrayList<CellData>(definition.cellQty());
 		for (var cellId = 1; cellId <= definition.cellQty(); cellId++) {
-			var cell = snapshot == null ? null : snapshot.cells().get(cellId);
+			var cell = usableSnapshot == null ? null : usableSnapshot.cells().get(cellId);
 			cells.add(cell == null
-					? new CellData(cellId, null, null, null, null, null, null, null)
+					? new CellData(cellId, null, null, null, null, null, null,
+							readinessPending ? "READINESS_PENDING"
+									: snapshotCellCountMismatch ? "CONFIGURATION_MISMATCH" : null)
 					: new CellData(cell.cellId(), cell.voltage(), cell.temperature(), cell.internalResistance(),
 							cell.soc(), cell.soh(), cell.ir(), cell.availabilityWarning()));
 		}
@@ -47,27 +60,45 @@ public class BmsStringDataReader {
 				.map(CellData::cellId).toList();
 
 		var snapshotAgeMs = snapshot == null ? null : Math.max(0, System.currentTimeMillis() - snapshot.capturedAt());
-		var snapshotStale = calculator != null && (calculator.consecutiveSnapshotFailures() > 10
-				|| snapshotAgeMs != null && snapshotAgeMs > SNAPSHOT_FRESHNESS_TIMEOUT_MS);
-		var data = snapshot == null ? emptyStringData() : stringData(snapshot);
-		var active = snapshot != null && cells.stream().anyMatch(cell -> cell.voltage() != null);
+		var snapshotStale = calculator != null && snapshotAgeMs != null
+				&& snapshotAgeMs >= SNAPSHOT_FRESHNESS_TIMEOUT_MS;
+		if (snapshotStale) {
+			for (var index = 0; index < cells.size(); index++) {
+				var cell = cells.get(index);
+				cells.set(index, new CellData(cell.cellId(), null, null, null, null, null, null,
+						cell.availabilityWarning()));
+			}
+		}
+		var data = usableSnapshot == null || snapshotStale ? emptyStringData() : stringData(usableSnapshot);
+		var active = !snapshotStale && usableSnapshot != null
+				&& cells.stream().anyMatch(cell -> cell.voltage() != null);
 		var error = calculator == null
 				? "Calculator component is not active"
 				: snapshot == null
 						? firstNonBlank(calculator.lastCalculationError(), "Waiting for the first complete calculation snapshot")
-						: calculator.lastCalculationError();
+						: snapshotCellCountMismatch
+								? "Snapshot configuration mismatch: expected " + definition.cellQty() + " cells but received "
+										+ snapshot.configuredCellCount()
+								: readinessPending
+										? "Waiting for post-configuration TA/TC reads and calculator snapshot"
+								: calculator.lastCalculationError();
 		var status = calculator == null
 				? new CalculationStatus(false, 0, 0, null, null, null, error, null, null, 0, false,
 						null, unavailableTaCellIds, null)
 				: new CalculationStatus(true,
-						snapshot == null ? 0 : snapshot.calculatedSocCellCount(),
-						snapshot == null ? 0 : snapshot.calculatedSohCellCount(),
+						usableSnapshot == null ? 0 : usableSnapshot.calculatedSocCellCount(),
+						usableSnapshot == null ? 0 : usableSnapshot.calculatedSohCellCount(),
 						calculator.cellCutoffVoltage(), calculator.cellFloatVoltage(), calculator.ratedResistanceUohm(),
 						error, snapshot == null ? null : snapshot.sequence(), snapshot == null ? null : snapshot.capturedAt(),
 						calculator.consecutiveSnapshotFailures(), snapshotStale, snapshotAgeMs, unavailableTaCellIds,
-						snapshot == null ? null : snapshot.stringWarning());
+						usableSnapshot == null ? null : usableSnapshot.stringWarning());
 		var message = snapshot == null ? "Waiting for a complete calculation snapshot"
-				: "ACTIVE snapshot " + snapshot.sequence() + " (" + snapshot.configuredCellCount() + " cells processed)";
+				: snapshotCellCountMismatch
+						? "MISMATCHED snapshot " + snapshot.sequence() + " (expected " + definition.cellQty()
+								+ " cells, received " + snapshot.configuredCellCount() + "; live values unavailable)"
+				: readinessPending ? "READINESS PENDING (live values unavailable)"
+				: snapshotStale ? "STALE snapshot " + snapshot.sequence() + " (live values unavailable)"
+						: "ACTIVE snapshot " + snapshot.sequence() + " (" + snapshot.configuredCellCount() + " cells processed)";
 		return new Detail(definition, active, message, data, List.copyOf(cells), status);
 	}
 

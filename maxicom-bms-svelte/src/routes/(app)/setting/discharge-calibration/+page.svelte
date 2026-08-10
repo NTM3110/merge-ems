@@ -292,9 +292,7 @@
             samples = [];
             return;
         }
-        samples = (await loadDischargeSamples(selectedEvent.id)).filter(sample =>
-            Number(sample.usedAh) > 0 && Number.isFinite(Number(sample.avgVoltageV)),
-        );
+        samples = await loadDischargeSamples(selectedEvent.id);
     }
 
     async function activateBaseline(event: DischargeEvent) {
@@ -477,6 +475,16 @@
             : Number(value).toFixed(digits);
     }
 
+    function formatDirection(direction?: "NEGATIVE" | "POSITIVE" | null) {
+        if (direction === "NEGATIVE") return "Raw negative = discharge";
+        if (direction === "POSITIVE") return "Raw positive = discharge";
+        return "Unknown (legacy)";
+    }
+
+    function formatProvenance(provenance?: string | null) {
+        return provenance === "EVENT_DIRECTION" ? "Event mapping" : "Legacy / unknown";
+    }
+
     function toLocalInput(date: Date) {
         const pad = (n: number) => String(n).padStart(2, "0");
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -581,7 +589,9 @@
                             <th>Start</th>
                             <th>End</th>
                             <th>Used Ah</th>
-                            <th>Current (A)</th>
+                            <th>Domain current (A)</th>
+                            <th>Raw current (A)</th>
+                            <th>Sign mapping</th>
                             <th>Mode</th>
                             <th>SoH (%)</th>
                             <th>Actions</th>
@@ -595,7 +605,9 @@
                                 <td>{formatDate(selectedEvent.startTime)}</td>
                                 <td>{formatDate(selectedEvent.endTime)}</td>
                                 <td>{formatNumber(selectedEvent.usedAh)}</td>
-                                <td>{formatNumber(selectedEvent.current)}</td>
+                                <td>{formatNumber(selectedEvent.domainCurrentA)}</td>
+                                <td>{formatNumber(selectedEvent.rawCurrentA)}</td>
+                                <td>{formatDirection(selectedEvent.currentDirection)}</td>
                                 <td>{selectedEvent.automaticMode ? "Automatic" : "Manual"}</td>
                                 <td>{formatNumber(selectedEvent.computedSoh, 1)}</td>
                                 <td class="actions">
@@ -612,7 +624,7 @@
                                 </td>
                             </tr>
                         {:else}
-                            <tr><td colspan="9" class="empty">No discharge event for this string.</td></tr>
+                            <tr><td colspan="11" class="empty">No discharge event for this string.</td></tr>
                         {/if}
                     </tbody>
                 </table>
@@ -839,6 +851,46 @@
             <div class="legend"><span class="voltage-dot"></span> Average voltage (V) <span class="ah-dot"></span> Used Ah</div>
         </section>
     {/if}
+
+    <section class="panel">
+        <div class="panel-title">
+            <div>
+                <h2>Current Evidence</h2>
+                <span class="muted">Domain convention: discharge is positive; charge is negative.</span>
+            </div>
+            {#if selectedEvent}
+                <span class="reference-pill">{formatProvenance(selectedEvent.currentProvenance)} · {formatDirection(selectedEvent.currentDirection)}</span>
+            {/if}
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Sample time</th>
+                        <th>Raw current (A)</th>
+                        <th>Domain current (A)</th>
+                        <th>Mapping</th>
+                        <th>Validity</th>
+                        <th>Used Ah</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {#each samples as sample}
+                        <tr>
+                            <td>{formatDate(sample.sampleTime)}</td>
+                            <td>{formatNumber(sample.rawCurrentA)}</td>
+                            <td>{formatNumber(sample.domainCurrentA)}</td>
+                            <td>{formatDirection(sample.currentDirection)} ({formatProvenance(sample.currentProvenance)})</td>
+                            <td>{sample.sampleValid === true ? "Valid" : sample.sampleValid === false ? "Invalid" : "Unknown (legacy)"}</td>
+                            <td>{formatNumber(sample.usedAh)}</td>
+                        </tr>
+                    {:else}
+                        <tr><td colspan="6" class="empty">No persisted current samples for this event.</td></tr>
+                    {/each}
+                </tbody>
+            </table>
+        </div>
+    </section>
 </div>
 
 {#if showConfigDialog}
@@ -852,6 +904,7 @@
                         <option value="NEGATIVE">Negative current discharges</option>
                         <option value="POSITIVE">Positive current discharges</option>
                     </select>
+                    <span class="muted">Saved changes apply to new events. Active events keep their snapshotted mapping.</span>
                 </label>
                 <label>
                     Auto start current (A)

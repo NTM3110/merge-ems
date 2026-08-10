@@ -2,6 +2,8 @@
   import { page } from '$app/stores';
   import Logo from './Logo.svelte';
 
+  let { collapsed = false }: { collapsed?: boolean } = $props();
+
   interface MenuItem {
     label: string;
     icon: string;
@@ -15,6 +17,7 @@
     { label: 'Asset Management', icon: 'clipboard-data', route: '/setting/asset-management' },
     { label: 'Serial', icon: 'usb-symbol', route: '/setting/serial' },
     { label: 'Network', icon: 'wifi', route: '/setting/network' },
+	    { label: 'Email Alerts', icon: 'envelope', route: '/setting/email-alerts' },
     { label: 'Maintenance', icon: 'tools', route: '/setting/maintenance' },
     { label: 'Account', icon: 'person', route: '/setting/account' }
   ];
@@ -22,23 +25,27 @@
   const currentPath = $derived($page.url.pathname);
 </script>
 
-<div class="sidebar">
+<div class="sidebar" class:collapsed>
   <div class="sidebar-header">
-    <Logo size="small" />
+    <Logo size="small" {collapsed} />
   </div>
 
   <nav class="menu-list">
     {#each menuItems as item, index}
       {#if index === 1}
-        <div class="menu-section-label">SETTING</div>
+        <div class="menu-section-label" class:hidden={collapsed}>SETTING</div>
       {/if}
       <a
         href={item.route}
         class="menu-item"
         class:active={currentPath === item.route || currentPath.startsWith(item.route + '/')}
+        aria-label={collapsed ? item.label : undefined}
+        title={collapsed ? item.label : undefined}
       >
         <i class="bi bi-{item.icon} menu-icon"></i>
-        <span class="menu-label">{item.label}</span>
+        {#if !collapsed}
+          <span class="menu-label">{item.label}</span>
+        {/if}
       </a>
     {/each}
   </nav>
@@ -46,13 +53,19 @@
 
 <style>
   .sidebar {
-    width: var(--sidebar-width);
-    min-width: var(--sidebar-min-width);
+    width: 100%;
+    min-width: 100%;
     height: 100%;
     background-color: #f5f5f5;
     display: flex;
     flex-direction: column;
     border-right: 1px solid #e0e0e0;
+    transition: width 0.3s ease-in-out, min-width 0.3s ease-in-out;
+}
+
+.sidebar.collapsed {
+    width: 100%;
+    min-width: 100%;
 }
 
 /* -------------------------------
@@ -85,6 +98,14 @@
     letter-spacing: 0.06em;
 }
 
+.sidebar.collapsed .sidebar-header {
+    padding: 9px 11px;
+}
+
+.menu-section-label.hidden {
+    display: none;
+}
+
 /* -------------------------------
    MENU ITEM
 -------------------------------- */
@@ -110,6 +131,13 @@
     color: var(--primary-color);
     border-left-color: var(--primary-color);
     font-weight: 500;
+}
+
+.sidebar.collapsed .menu-item {
+    justify-content: center;
+    min-width: 0;
+    padding: 10px 0;
+    gap: 0;
 }
 
 /* -------------------------------

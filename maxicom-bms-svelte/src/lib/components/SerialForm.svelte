@@ -4,10 +4,10 @@
 
     export let isOpen: boolean = false;
     export let portToEdit: SerialPortConfig | null = null;
-    export let baudRates: number[] = [];
-    export let dataBits: number[] = [];
-    export let stopBits: number[] = [];
-    export let parityOptions: string[] = [];
+    export let baudRates: readonly number[] = [];
+    export let dataBits: readonly number[] = [];
+    export let stopBits: readonly number[] = [];
+    export let parityOptions: readonly string[] = [];
     export let availablePorts: any[] = [];
     export let configuredPortIds: string[] = [];
 

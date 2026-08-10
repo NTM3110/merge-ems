@@ -36,50 +36,123 @@ public class BmsNetworkServiceImpl implements BmsNetworkService {
 
 	@Override
 	public List<NetworkPort> list() throws OpenemsException {
-		return List.of(this.readPort(this.port()));
+		var result = new ArrayList<NetworkPort>();
+		for (var port : this.ports()) {
+			result.add(this.readPort(port));
+		}
+		return List.copyOf(result);
 	}
 
 	@Override
 	public NetworkPort update(String id, NetworkUpdate update) throws OpenemsException {
-		var port = this.port();
-		if (!port.id().equals(id)) {
-			throw new OpenemsException("Unknown BMS network port [" + id + "]");
+		for (var port : this.ports()) {
+			if (port.id().equals(id)) {
+				this.apply(port, update);
+				return this.readPort(port);
+			}
 		}
-		this.apply(port, update);
-		return this.readPort(port);
+		throw new OpenemsException("Unknown BMS network port [" + id + "]");
 	}
 
-	private ConfiguredPort port() throws OpenemsException {
+	private List<ConfiguredPort> ports() throws OpenemsException {
 		var configured = this.config;
 		if (configured == null) {
 			throw new OpenemsException("BMS network service is not configured");
 		}
-		var iface = configured.wan0Interface().trim();
-		if (!iface.matches("[A-Za-z0-9_.:-]+")) {
-			throw new OpenemsException("Invalid WAN 0 interface name");
+		var wan0 = port("wan0", configured.wan0Label(), configured.wan0Interface());
+		var wan1 = port("wan1", configured.wan1Label(), configured.wan1Interface());
+		if (wan0.interfaceName().equals(wan1.interfaceName())) {
+			throw new OpenemsException("WAN 0 and WAN 1 must use different interfaces");
 		}
-		return new ConfiguredPort("wan0", configured.wan0Label().trim(), iface);
+		return List.of(wan0, wan1);
+	}
+
+	private static ConfiguredPort port(String id, String label, String interfaceName) throws OpenemsException {
+		var iface = interfaceName.trim();
+		if (!iface.matches("[A-Za-z0-9_.:-]+")) {
+			throw new OpenemsException("Invalid " + label.trim() + " interface name");
+		}
+		return new ConfiguredPort(id, label.trim(), iface);
 	}
 
 	private NetworkPort readPort(ConfiguredPort port) throws OpenemsException {
-		this.requireInterface(port.interfaceName());
-		var connection = this.command("nmcli", "-t", "-f", "GENERAL.CONNECTION", "device", "show", port.interfaceName());
-		var connectionName = value(connection, "GENERAL.CONNECTION:");
-		var mode = "unknown";
-		if (connectionName != null && !connectionName.equals("--")) {
-			var method = this.command("nmcli", "-g", "ipv4.method", "connection", "show", connectionName).trim();
-			mode = switch (method.toLowerCase(Locale.ROOT)) {
-			case "auto" -> "dhcp";
-			case "manual" -> "static";
-			default -> "unknown";
-			};
+		if (!Files.isDirectory(Path.of("/sys/class/net", port.interfaceName()))) {
+			return new NetworkPort(port.id(), port.name(), port.interfaceName(), false, false, "Unavailable",
+					"Configured interface is unavailable: " + port.interfaceName(), null, null, null, null, "unknown");
+		}
+
+		var errors = new ArrayList<String>();
+		var device = this.tryCommand("nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION", "device", "show",
+				port.interfaceName());
+		boolean connected = false;
+		if (device.success()) {
+			var state = value(device.output(), "GENERAL.STATE:");
+			connected = isConnectedState(state);
+		} else {
+			errors.add(device.error());
+		}
+
+		var profiles = this.tryCommand("nmcli", "-t", "--escape", "no", "-f", "NAME,UUID", "connection", "show");
+		String profileUuid = null;
+		if (profiles.success()) {
+			var managed = profileUuids(profiles.output(), "bms-" + port.interfaceName());
+			if (managed.size() == 1) {
+				profileUuid = managed.get(0);
+			} else if (managed.size() > 1) {
+				errors.add("Multiple managed NetworkManager profiles exist for " + port.interfaceName());
+			}
+		} else {
+			errors.add(profiles.error());
+		}
+
+		var mode = "dhcp";
+		if (profileUuid != null) {
+			var methodResult = this.tryCommand("nmcli", "-g", "ipv4.method", "connection", "show", "uuid", profileUuid);
+			if (methodResult.success()) {
+				mode = switch (methodResult.output().trim().toLowerCase(Locale.ROOT)) {
+				case "auto" -> "dhcp";
+				case "manual" -> "static";
+				default -> "unknown";
+				};
+			} else {
+				errors.add(methodResult.error());
+				mode = "unknown";
+			}
 		}
 
 		String ipAddress = null;
 		String subnetMask = null;
 		String gateway = null;
 		var dns = new ArrayList<String>();
-		for (var line : this.command("nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "device", "show", port.interfaceName()).split("\\R")) {
+		if (profileUuid != null) {
+			var configuredAddresses = this.tryCommand("nmcli", "-t", "-f", "ipv4.addresses,ipv4.gateway,ipv4.dns",
+					"connection", "show", "uuid", profileUuid);
+			if (configuredAddresses.success()) {
+				for (var line : configuredAddresses.output().split("\\R")) {
+					var separator = line.indexOf(':');
+					if (separator < 0) continue;
+					var key = line.substring(0, separator).toLowerCase(Locale.ROOT);
+					var configuredValue = line.substring(separator + 1).trim();
+					if (configuredValue.isEmpty()) continue;
+					if (key.equals("ipv4.addresses")) {
+						var firstAddress = configuredValue.split(",", 2)[0];
+						var slash = firstAddress.indexOf('/');
+						ipAddress = slash < 0 ? firstAddress : firstAddress.substring(0, slash);
+						subnetMask = slash < 0 ? null : prefixToMask(firstAddress.substring(slash + 1));
+					} else if (key.equals("ipv4.gateway")) {
+						gateway = configuredValue;
+					} else if (key.equals("ipv4.dns")) {
+						for (var server : configuredValue.split(",")) if (!server.isBlank()) dns.add(server.trim());
+					}
+				}
+			} else {
+				errors.add(configuredAddresses.error());
+			}
+		}
+		var addresses = this.tryCommand("nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "device", "show",
+				port.interfaceName());
+		if (!addresses.success()) errors.add(addresses.error());
+		for (var line : addresses.output().split("\\R")) {
 			var separator = line.indexOf(':');
 			if (separator < 0) continue;
 			var key = line.substring(0, separator);
@@ -92,14 +165,17 @@ public class BmsNetworkServiceImpl implements BmsNetworkService {
 			} else if (key.equals("IP4.GATEWAY")) {
 				gateway = value;
 			} else if (key.startsWith("IP4.DNS")) {
-				dns.add(value);
+				if (!dns.contains(value)) dns.add(value);
 			}
 		}
-		return new NetworkPort(port.id(), port.name(), port.interfaceName(), ipAddress, subnetMask, gateway,
-				String.join(",", dns), mode);
+		var status = connected ? "Connected" : "Disconnected";
+		if (profileUuid == null && errors.isEmpty()) status += " — no profile; DHCP will be created on save";
+		return new NetworkPort(port.id(), port.name(), port.interfaceName(), true, connected, status,
+				errors.isEmpty() ? null : String.join("; ", errors), ipAddress, subnetMask, gateway, String.join(",", dns), mode);
 	}
 
 	private void apply(ConfiguredPort port, NetworkUpdate update) throws OpenemsException {
+		this.requireInterface(port.interfaceName());
 		var mode = update.mode() == null ? "" : update.mode().trim().toLowerCase(Locale.ROOT);
 		var args = new ArrayList<String>();
 		// The Edge JVM stays unprivileged. sudoers permits only this root-owned
@@ -155,6 +231,30 @@ public class BmsNetworkServiceImpl implements BmsNetworkService {
 		}
 	}
 
+	private CommandResult tryCommand(String... command) {
+		try {
+			return new CommandResult(true, this.command(command), null);
+		} catch (OpenemsException e) {
+			return new CommandResult(false, "", e.getMessage());
+		}
+	}
+
+	static List<String> profileUuids(String output, String profileName) {
+		var result = new ArrayList<String>();
+		for (var line : output.split("\\R")) {
+			var separator = line.lastIndexOf(':');
+			if (separator > 0 && line.substring(0, separator).equals(profileName)) {
+				var uuid = line.substring(separator + 1).trim();
+				if (!uuid.isEmpty()) result.add(uuid);
+			}
+		}
+		return List.copyOf(result);
+	}
+
+	static boolean isConnectedState(String state) {
+		return state != null && state.matches("^100(?:\\s.*)?$");
+	}
+
 	private static String value(String output, String key) {
 		for (var line : output.split("\\R")) if (line.startsWith(key)) return line.substring(key.length()).trim();
 		return null;
@@ -181,5 +281,8 @@ public class BmsNetworkServiceImpl implements BmsNetworkService {
 	}
 
 	private record ConfiguredPort(String id, String name, String interfaceName) {
+	}
+
+	private record CommandResult(boolean success, String output, String error) {
 	}
 }

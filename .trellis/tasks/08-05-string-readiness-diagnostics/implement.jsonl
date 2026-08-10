@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"BMS snapshot, lifecycle, stale-data, and deployment contracts constrain diagnostic evidence."}
+{"file":".trellis/tasks/08-05-string-readiness-diagnostics/prd.md","reason":"Defines diagnostic-only scope and post-operation completion criteria."}
+{"file":".trellis/tasks/08-05-string-readiness-diagnostics/design.md","reason":"Defines trace ownership, completion semantics, and read-only API/UI flow."}
+{"file":".trellis/tasks/08-05-string-readiness-diagnostics/research/phat-hien-che-do-nap-va-baseline.md","reason":"Canonical Vietnamese design and decision log for current polarity, configurable mode timing, Float/Boost evidence, and float-current baseline; update it with every related edit."}

@@ -6,10 +6,38 @@ type RpcResponse = {
 	error?: { message?: string };
 };
 
+export class OpenemsRpcBackendError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'OpenemsRpcBackendError';
+	}
+}
+
+export class OpenemsRpcTransportError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'OpenemsRpcTransportError';
+	}
+}
+
+export class OpenemsRpcTimeoutError extends OpenemsRpcTransportError {
+	constructor(method: string) {
+		super(`OpenEMS did not respond to ${method} in time.`);
+		this.name = 'OpenemsRpcTimeoutError';
+	}
+}
+
+export type OpenemsRpcOptions = {
+	timeoutMs?: number;
+};
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+
 let connection: Promise<WebSocket> | null = null;
 const pending = new Map<string, {
 	resolve: (value: Record<string, unknown>) => void;
 	reject: (reason: Error) => void;
+	timeout: ReturnType<typeof setTimeout>;
 }>();
 
 /**
@@ -45,16 +73,26 @@ function endpoint(): string {
 }
 
 function socket(): Promise<WebSocket> {
-	if (!browser) return Promise.reject(new Error('OpenEMS WebSocket is only available in the browser.'));
+	if (!browser) return Promise.reject(new OpenemsRpcTransportError('OpenEMS WebSocket is only available in the browser.'));
 	if (connection) return connection;
 
 	connection = new Promise<WebSocket>((resolve, reject) => {
 		const ws = new WebSocket(endpoint());
-		ws.onopen = () => resolve(ws);
-		ws.onerror = () => reject(new Error('Unable to connect to OpenEMS.'));
+		let opened = false;
+		ws.onopen = () => {
+			opened = true;
+			resolve(ws);
+		};
+		ws.onerror = () => {
+			if (!opened) reject(new OpenemsRpcTransportError('Unable to connect to OpenEMS.'));
+		};
 		ws.onclose = () => {
 			connection = null;
-			for (const call of pending.values()) call.reject(new Error('OpenEMS WebSocket closed.'));
+			if (!opened) reject(new OpenemsRpcTransportError('OpenEMS WebSocket closed.'));
+			for (const call of pending.values()) {
+				clearTimeout(call.timeout);
+				call.reject(new OpenemsRpcTransportError('OpenEMS WebSocket closed.'));
+			}
 			pending.clear();
 		};
 		ws.onmessage = event => {
@@ -62,7 +100,8 @@ function socket(): Promise<WebSocket> {
 			const call = pending.get(response.id);
 			if (!call) return;
 			pending.delete(response.id);
-			if (response.error) call.reject(new Error(response.error.message || 'OpenEMS API request failed.'));
+			clearTimeout(call.timeout);
+			if (response.error) call.reject(new OpenemsRpcBackendError(response.error.message || 'OpenEMS API request failed.'));
 			else call.resolve(response.result || {});
 		};
 	}).catch(error => {
@@ -75,12 +114,32 @@ function socket(): Promise<WebSocket> {
 
 export async function openemsRpc<T = Record<string, unknown>>(
 	method: string,
-	params: Record<string, unknown> = {}
+	params: Record<string, unknown> = {},
+	options: OpenemsRpcOptions = {}
 ): Promise<T> {
-	const ws = await socket();
+	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	let connectionTimeout: ReturnType<typeof setTimeout> | undefined;
+	const connectionTimeoutPromise = new Promise<never>((_, reject) => {
+		connectionTimeout = setTimeout(() => reject(new OpenemsRpcTimeoutError(method)), timeoutMs);
+	});
+	let ws: WebSocket;
+	try {
+		ws = await Promise.race([socket(), connectionTimeoutPromise]);
+	} finally {
+		if (connectionTimeout) clearTimeout(connectionTimeout);
+	}
 	const id = requestId();
 	return new Promise<T>((resolve, reject) => {
-		pending.set(id, { resolve: value => resolve(value as T), reject });
-		ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+		const timeout = setTimeout(() => {
+			if (pending.delete(id)) reject(new OpenemsRpcTimeoutError(method));
+		}, timeoutMs);
+		pending.set(id, { resolve: value => resolve(value as T), reject, timeout });
+		try {
+			ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+		} catch (error) {
+			clearTimeout(timeout);
+			pending.delete(id);
+			reject(error instanceof Error ? error : new OpenemsRpcTransportError('Unable to send OpenEMS request.'));
+		}
 	});
 }

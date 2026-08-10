@@ -18,12 +18,18 @@ public class PlatformAuthenticationJsonApi implements JsonApi {
 	public static final String AUTHENTICATE_TOKEN = "platformAuthenticateWithToken";
 	public static final String LOGOUT = "platformLogout";
 	public static final String CHANGE_PASSWORD = "platformChangePassword";
+	public static final String READY = "platformReady";
 
 	@Reference
 	private PlatformAuthenticationService authentication;
 
 	@Override
 	public void buildJsonApiRoutes(JsonApiBuilder builder) {
+		builder.handleRequest(READY, call -> {
+			var response = new JsonObject();
+			response.addProperty("ready", this.authentication.isAvailable());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), response);
+		});
 		builder.handleRequest(AUTHENTICATE, call -> {
 			if (!this.authentication.isAvailable()) {
 				throw new IllegalStateException("Platform authentication database is unavailable. Check the PostgreSQL connection settings.");

@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -51,6 +52,14 @@ public class OsgiValidateWorker extends ComponentManagerWorker {
 	private static final int INITIAL_CYCLE_TIME = 5_000; // in ms
 	private static final int REGULAR_CYCLE_TIME = 60_000; // in ms
 	private static final int RESTART_COMPONENTS_AFTER = 3;
+	/*
+	 * Give Configuration Admin and SCR the complete initial validation window to
+	 * activate a component. A large batch of factory configurations can legitimately
+	 * take much longer than the three observations required below, and configuration
+	 * events can trigger those observations without any delay.
+	 */
+	static final long RESTART_COMPONENTS_GRACE_NANOS = TimeUnit.MILLISECONDS
+			.toNanos((long) INITIAL_CYCLES * INITIAL_CYCLE_TIME);
 
 	private final Logger log = LoggerFactory.getLogger(OsgiValidateWorker.class);
 
@@ -67,7 +76,7 @@ public class OsgiValidateWorker extends ComponentManagerWorker {
 	/**
 	 * Components waiting for restart.
 	 */
-	private final Map<String, Integer> restartComponents = new HashMap<>();
+	private final Map<String, RestartCandidate> restartComponents = new HashMap<>();
 
 	public OsgiValidateWorker(ComponentManagerImpl parent) {
 		super(parent);
@@ -105,10 +114,11 @@ public class OsgiValidateWorker extends ComponentManagerWorker {
 	}
 
 	private void restartDefectiveComponents() {
+		final var now = System.nanoTime();
 		var it = this.restartComponents.entrySet().iterator();
 		while (it.hasNext()) {
 			var entry = it.next();
-			if (entry.getValue() >= RESTART_COMPONENTS_AFTER) {
+			if (entry.getValue().isEligible(now)) {
 				var componentId = entry.getKey();
 				// Update Configuration to try to restart Component
 				try {
@@ -237,23 +247,40 @@ public class OsgiValidateWorker extends ComponentManagerWorker {
 			}
 		}
 
-		/*
-		 * Update already known list of Components that should be restarted
-		 */
-		var it = this.restartComponents.entrySet().iterator();
-		while (it.hasNext()) {
-			var entry = it.next();
-			if (restartComponents.remove(entry.getKey())) {
-				// increase count value
-				entry.setValue(entry.getValue() + 1);
+		updateRestartCandidates(this.restartComponents, restartComponents, System.nanoTime());
+	}
+
+	static void updateRestartCandidates(Map<String, RestartCandidate> candidates, Set<String> observedComponentIds,
+			long now) {
+		candidates.keySet().removeIf(componentId -> !observedComponentIds.contains(componentId));
+		for (var componentId : observedComponentIds) {
+			var candidate = candidates.get(componentId);
+			if (candidate == null) {
+				candidates.put(componentId, new RestartCandidate(now));
 			} else {
-				// Remove global entry that is not anymore in the new Restart-Components
-				it.remove();
+				candidate.observeAgain();
 			}
 		}
-		for (String componentId : restartComponents) {
-			// add remaining new Restart-Components
-			this.restartComponents.put(componentId, 0);
+	}
+
+	static final class RestartCandidate {
+
+		private final long firstObservedAtNanos;
+		private int repeatedObservations;
+
+		RestartCandidate(long firstObservedAtNanos) {
+			this.firstObservedAtNanos = firstObservedAtNanos;
+		}
+
+		private void observeAgain() {
+			if (this.repeatedObservations < RESTART_COMPONENTS_AFTER) {
+				this.repeatedObservations++;
+			}
+		}
+
+		boolean isEligible(long now) {
+			return this.repeatedObservations >= RESTART_COMPONENTS_AFTER //
+					&& now - this.firstObservedAtNanos >= RESTART_COMPONENTS_GRACE_NANOS;
 		}
 	}
 

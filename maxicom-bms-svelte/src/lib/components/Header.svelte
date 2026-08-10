@@ -3,6 +3,24 @@
   import { goto } from '$app/navigation';
   import { onMount, onDestroy } from 'svelte';
 
+  interface HeaderProps {
+    onMenuToggle?: () => void;
+    isMobile?: boolean;
+    navigationExpanded?: boolean;
+  }
+
+  let {
+    onMenuToggle,
+    isMobile = false,
+    navigationExpanded = true
+  }: HeaderProps = $props();
+
+  const menuToggleLabel = $derived(
+    isMobile
+      ? navigationExpanded ? 'Close navigation menu' : 'Open navigation menu'
+      : navigationExpanded ? 'Collapse navigation sidebar' : 'Expand navigation sidebar'
+  );
+
   let currentTime = $state(new Date());
   let interval: number;
 
@@ -36,6 +54,17 @@
 
 <header class="main-header">
   <div class="header-left">
+    <button
+      class="menu-button"
+      onclick={() => onMenuToggle?.()}
+      type="button"
+      aria-label={menuToggleLabel}
+      aria-controls="app-sidebar"
+      aria-expanded={navigationExpanded}
+      title={menuToggleLabel}
+    >
+      <i class="bi bi-list"></i>
+    </button>
     <span class="app-title">Battery Monitoring System</span>
   </div>
 
@@ -67,6 +96,15 @@
     display: flex;
     align-items: center;
     gap: 16px;
+  }
+
+  .menu-button {
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font-size: 1.4rem;
+    padding: 8px;
   }
 
   .app-title {

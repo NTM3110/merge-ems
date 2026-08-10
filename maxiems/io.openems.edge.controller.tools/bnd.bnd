@@ -12,6 +12,7 @@ Bundle-Version: 1.0.0.${tstamp}
 	io.openems.edge.bms.core,\
 	io.openems.edge.bms.huasu.tc,\
 	io.openems.edge.bms.huasu.ta,\
+	io.openems.j2mod,\
 
 -testpath: \
 	${testpath}

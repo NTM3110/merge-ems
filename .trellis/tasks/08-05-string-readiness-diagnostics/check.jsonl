@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Review lifecycle instrumentation against snapshot and component contracts."}
+{"file":".trellis/tasks/08-05-string-readiness-diagnostics/prd.md","reason":"Review that diagnostics do not change polling/lifecycle behavior prematurely."}
+{"file":".trellis/tasks/08-05-string-readiness-diagnostics/design.md","reason":"Review trace correctness, bounded state, read-only access, and evidence requirements."}
+{"file":".trellis/tasks/08-05-string-readiness-diagnostics/research/phat-hien-che-do-nap-va-baseline.md","reason":"Verify every related code/config/API/UI/test change remains synchronized with the canonical mode and baseline design decisions."}
