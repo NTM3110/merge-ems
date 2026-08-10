@@ -48,11 +48,13 @@ public class DischargeCalibrationService {
 		} else type = "BASELINE_CALIBRATION";
 		var settings = this.samplingSettings();
 		try (var c = this.database.getConnection(); var s = c.prepareStatement("""
-			INSERT INTO bms.discharge_event(string_id,event_type,baseline_event_id,status,automatic_mode,automatic_start_current_a,nominal_capacity_ah,baseline_reference_ah,sample_interval_seconds,time_scale_factor,start_time)
-			VALUES (?,?,?,'PENDING',?,?,?,?,?,?,?)""")) {
+			INSERT INTO bms.discharge_event(string_id,event_type,baseline_event_id,status,automatic_mode,automatic_start_current_a,automatic_stop_current_a,nominal_capacity_ah,baseline_reference_ah,sample_interval_seconds,time_scale_factor,start_time,current_direction,current_provenance)
+			VALUES (?,?,?,'PENDING',?,?,?,?,?,?,?,?,?,'EVENT_DIRECTION')""")) {
 			s.setObject(1, stringId); s.setString(2, type); if (baseline == null) s.setNull(3, java.sql.Types.BIGINT); else s.setLong(3, baseline);
-			s.setBoolean(4, automatic); s.setDouble(5, Math.max(0, startCurrent)); s.setDouble(6, referenceCapacity);
-			s.setDouble(7, referenceCapacity); s.setInt(8, settings.intervalSeconds()); s.setDouble(9, settings.timeScaleFactor()); s.setTimestamp(10, Timestamp.from(start)); s.executeUpdate();
+			s.setBoolean(4, automatic); s.setDouble(5, Math.max(0, startCurrent)); s.setDouble(6, settings.stopCurrent());
+			s.setDouble(7, referenceCapacity); s.setDouble(8, referenceCapacity); s.setInt(9, settings.intervalSeconds());
+			s.setDouble(10, settings.timeScaleFactor()); s.setTimestamp(11, Timestamp.from(start));
+			s.setString(12, settings.direction().name()); s.executeUpdate();
 		}
 	}
 
@@ -108,7 +110,6 @@ public class DischargeCalibrationService {
 
 	private UUID ensureString(io.openems.edge.bms.core.strings.BmsStringModels.Definition d) throws Exception {
 		try (var c = this.database.getConnection()) {
-			try (var alter = c.createStatement()) { alter.execute("ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS string_index INTEGER"); }
 			try (var q = c.prepareStatement("SELECT id FROM bms.bms_string WHERE string_key=?")) { q.setString(1, d.id()); try (var r=q.executeQuery()) { if(r.next()) return r.getObject(1, UUID.class); } }
 			var id=UUID.randomUUID(); try(var i=c.prepareStatement("INSERT INTO bms.bms_string(id,string_index,string_key,display_name,cell_count,brand,model,capacity_ah) VALUES(?,?,?,?,?,?,?,?)")) {
 				i.setObject(1,id); i.setInt(2,d.stringIndex()); i.setString(3,d.id()); i.setString(4,d.stringName()); i.setInt(5,d.cellQty()); i.setString(6,d.cellBrand()); i.setString(7,d.cellModel()); i.setDouble(8,d.ratedCapacity()); i.executeUpdate(); }
@@ -119,30 +120,40 @@ public class DischargeCalibrationService {
 	private void tickSafely() { try { this.tick(); } catch (Exception ignored) { } }
 	private void tick() throws Exception {
 		if (!this.database.isAvailable()) return;
-		try(var c=this.database.getConnection();var s=c.prepareStatement("SELECT e.id,s.string_index,e.event_type,e.baseline_event_id,e.status,e.automatic_mode,e.automatic_start_current_a,e.used_ah,e.last_sample_at,e.sample_interval_seconds,e.time_scale_factor,e.string_id FROM bms.discharge_event e JOIN bms.bms_string s ON s.id=e.string_id WHERE e.status IN ('PENDING','RUNNING') AND e.start_time<=now()" );var r=s.executeQuery()) {
+		try(var c=this.database.getConnection();var s=c.prepareStatement("SELECT e.id,s.string_index,e.event_type,e.baseline_event_id,e.status,e.automatic_mode,e.automatic_start_current_a,e.automatic_stop_current_a,e.used_ah,e.last_sample_at,e.sample_interval_seconds,e.time_scale_factor,e.string_id,e.current_direction FROM bms.discharge_event e JOIN bms.bms_string s ON s.id=e.string_id WHERE e.status IN ('PENDING','RUNNING') AND e.start_time<=now()" );var r=s.executeQuery()) {
 			while (r.next()) {
 				var eventId = r.getLong(1);
 				try {
-					this.process(c, eventId, r.getInt(2), r.getString(3), r.getObject(4, Long.class), r.getString(5), r.getBoolean(6), r.getDouble(7), number(r, 8), r.getTimestamp(9), r.getInt(10), r.getDouble(11), r.getObject(12, UUID.class));
+					var directionValue = r.getString(14);
+					// A pre-migration active event has no trustworthy sign mapping. Leave it
+					// untouched for an operator to inspect/stop instead of guessing a sign.
+					if (directionValue == null) continue;
+					this.process(c, eventId, r.getInt(2), r.getString(3), r.getObject(4, Long.class), r.getString(5), r.getBoolean(6), r.getDouble(7), number(r, 8), number(r, 9), r.getTimestamp(10), r.getInt(11), r.getDouble(12), r.getObject(13, UUID.class), DischargeCurrentDirection.parse(directionValue));
 				} catch (Exception e) {
 					this.fail(c, eventId, "Calibration processing failed: " + safeMessage(e));
 				}
 			}
 		}
 	}
-	private void process(java.sql.Connection c,long id,int index,String type,Long baseline,String status,boolean automatic,double startCurrent,Double prior,Timestamp last,int sampleIntervalSeconds,double timeScaleFactor,UUID stringId) throws Exception {
+	private void process(java.sql.Connection c,long id,int index,String type,Long baseline,String status,boolean automatic,double startCurrent,Double stopCurrent,Double prior,Timestamp last,int sampleIntervalSeconds,double timeScaleFactor,UUID stringId,DischargeCurrentDirection direction) throws Exception {
 		BmsStringCalculator calc=this.componentManager.getComponent("ctrlBmsHuasuCalc-str"+index); var snap=calc.latestSnapshot();
 		if(snap==null || System.currentTimeMillis()-snap.capturedAt()>60_000) return;
-		double current=snap.stringCurrent()==null?0:snap.stringCurrent(); double magnitude=-current; // default Huasu discharge sign
+		if (snap.stringCurrent() == null) return;
+		double rawCurrent=snap.stringCurrent();
+		double domainCurrent=direction.toDomainCurrent(rawCurrent);
 		if ("PENDING".equals(status)) {
 			// Manual events start at their scheduled time. Automatic events wait for
 			// a real discharge current before their first sample is recorded.
-			if (automatic && magnitude < startCurrent) return;
+			if (automatic && domainCurrent < startCurrent) return;
 			if (!this.transitionToRunning(c, id)) return;
 			status = "RUNNING";
 		}
-		if (current > 0) {
+		if (domainCurrent < 0) {
 			this.chargeDetected(c, id, "String current changed to charging while discharge calibration was running.");
+			return;
+		}
+		if (automatic && stopCurrent != null && domainCurrent <= Math.max(0, stopCurrent)) {
+			this.automaticStop(c, id, domainCurrent, Math.max(0, stopCurrent));
 			return;
 		}
 		var scale = Math.max(0.000001, timeScaleFactor);
@@ -150,17 +161,19 @@ public class DischargeCalibrationService {
 		if (last == null) {
 			// Establish the first sampling timestamp without writing a zero-Ah
 			// seed point. The first persisted point must represent elapsed discharge.
-			try (var update = c.prepareStatement("UPDATE bms.discharge_event SET current_a=?,last_sample_at=now(),updated_at=now() WHERE id=? AND status='RUNNING'")) {
-				update.setDouble(1, current);
-				update.setLong(2, id);
+			try (var update = c.prepareStatement("UPDATE bms.discharge_event SET current_a=?,raw_current_a=?,domain_current_a=?,last_sample_at=now(),updated_at=now() WHERE id=? AND status='RUNNING'")) {
+				update.setDouble(1, domainCurrent);
+				update.setDouble(2, rawCurrent);
+				update.setDouble(3, domainCurrent);
+				update.setLong(4, id);
 				update.executeUpdate();
 			}
 			return;
 		}
 		if (last != null && System.currentTimeMillis() - last.getTime() < realIntervalMillis) return;
-		long now=System.currentTimeMillis(); double elapsed=(now-last.getTime())/1000d*scale; double used=(prior==null?0:prior)+Math.max(0,magnitude)*elapsed/3600d;
-		try(var sample=c.prepareStatement("INSERT INTO bms.discharge_sample(event_id,sample_time,avg_voltage_v,current_a,delta_seconds,used_ah,temperature_c) VALUES(?,now(),?,?,?,?,?)");var update=c.prepareStatement("UPDATE bms.discharge_event SET used_ah=?,current_a=?,last_sample_at=now(),updated_at=now() WHERE id=?")){
-			sample.setLong(1,id); sample.setObject(2,snap.averageVoltage()); sample.setDouble(3,current); sample.setDouble(4,elapsed); sample.setDouble(5,used); sample.setObject(6,snap.averageTemperature()); sample.executeUpdate(); update.setDouble(1,used);update.setDouble(2,current);update.setLong(3,id);update.executeUpdate(); }
+		long now=System.currentTimeMillis(); double elapsed=(now-last.getTime())/1000d*scale; double used=(prior==null?0:prior)+Math.max(0,domainCurrent)*elapsed/3600d;
+		try(var sample=c.prepareStatement("INSERT INTO bms.discharge_sample(event_id,sample_time,avg_voltage_v,current_a,delta_seconds,used_ah,temperature_c,raw_current_a,domain_current_a,current_direction,current_provenance,sample_valid) VALUES(?,now(),?,?,?,?,?,?,?,?,'EVENT_DIRECTION',true)");var update=c.prepareStatement("UPDATE bms.discharge_event SET used_ah=?,current_a=?,raw_current_a=?,domain_current_a=?,last_sample_at=now(),updated_at=now() WHERE id=?")){
+			sample.setLong(1,id); sample.setObject(2,snap.averageVoltage()); sample.setDouble(3,domainCurrent); sample.setDouble(4,elapsed); sample.setDouble(5,used); sample.setObject(6,snap.averageTemperature()); sample.setDouble(7,rawCurrent); sample.setDouble(8,domainCurrent); sample.setString(9,direction.name()); sample.executeUpdate(); update.setDouble(1,used);update.setDouble(2,domainCurrent);update.setDouble(3,rawCurrent);update.setDouble(4,domainCurrent);update.setLong(5,id);update.executeUpdate(); }
 		var d=this.strings.get(index); if(snap.minVoltage()!=null && snap.minVoltage()<=d.cutoffVoltage() && used>0) this.complete(c,id,index,stringId,type,baseline,used,d.ratedCapacity());
 	}
 	private void complete(java.sql.Connection c,long id,int stringIndex,UUID stringId,String type,Long baseline,double used,double nominal) throws Exception {
@@ -240,6 +253,16 @@ public class DischargeCalibrationService {
 		}
 	}
 
+	private void automaticStop(java.sql.Connection connection, long eventId, double domainCurrent, double stopCurrent)
+			throws java.sql.SQLException {
+		try (var update = connection.prepareStatement("UPDATE bms.discharge_event SET status='STOPPED',failure_reason=?,end_time=now(),updated_at=now() WHERE id=? AND status='RUNNING'")) {
+			update.setString(1, "Automatic stop threshold reached: domain current " + domainCurrent
+					+ " A <= " + stopCurrent + " A.");
+			update.setLong(2, eventId);
+			update.executeUpdate();
+		}
+	}
+
 	private boolean transitionToRunning(java.sql.Connection connection, long eventId) throws java.sql.SQLException {
 		try (var update = connection.prepareStatement("""
 				UPDATE bms.discharge_event
@@ -256,13 +279,14 @@ public class DischargeCalibrationService {
 	}
 
 	private SamplingSettings samplingSettings() throws Exception {
-		try (var connection = this.database.getConnection(); var query = connection.prepareStatement("SELECT sample_interval_seconds,time_scale_factor FROM bms.discharge_calibration_config WHERE id=1"); var result = query.executeQuery()) {
-			if (result.next()) return new SamplingSettings(Math.max(1, result.getInt(1)), Math.max(0.000001, result.getDouble(2)));
+		try (var connection = this.database.getConnection(); var query = connection.prepareStatement("SELECT sample_interval_seconds,time_scale_factor,direction,automatic_stop_current_a FROM bms.discharge_calibration_config WHERE id=1"); var result = query.executeQuery()) {
+			if (result.next()) return new SamplingSettings(Math.max(1, result.getInt(1)), Math.max(0.000001, result.getDouble(2)), DischargeCurrentDirection.parse(result.getString(3)), Math.max(0, result.getDouble(4)));
 		}
-		return new SamplingSettings(1800, 1);
+		return new SamplingSettings(1800, 1, DischargeCurrentDirection.NEGATIVE, 1);
 	}
 
-	private record SamplingSettings(int intervalSeconds, double timeScaleFactor) {}
+	private record SamplingSettings(int intervalSeconds, double timeScaleFactor, DischargeCurrentDirection direction,
+			double stopCurrent) {}
 
 	private static String safeMessage(Exception exception) {
 		var message = exception.getMessage();

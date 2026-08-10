@@ -1,0 +1,308 @@
+diff --git a/maxiems/io.openems.edge.controller.tools/src/io/openems/edge/controller/tools/calculation/huasu/ControllerBmsHuasuTcBulkCreatorImpl.java b/maxiems/io.openems.edge.controller.tools/src/io/openems/edge/controller/tools/calculation/huasu/ControllerBmsHuasuTcBulkCreatorImpl.java
+index dd2b4757..b1adef0e 100644
+--- a/maxiems/io.openems.edge.controller.tools/src/io/openems/edge/controller/tools/calculation/huasu/ControllerBmsHuasuTcBulkCreatorImpl.java
++++ b/maxiems/io.openems.edge.controller.tools/src/io/openems/edge/controller/tools/calculation/huasu/ControllerBmsHuasuTcBulkCreatorImpl.java
+@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
+ import java.util.Map;
+ import java.util.Set;
+ import java.util.concurrent.ConcurrentHashMap;
++import java.util.function.Function;
+ 
+ import org.osgi.service.component.ComponentContext;
+ import org.osgi.service.component.annotations.Activate;
+@@ -71,6 +72,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 	private volatile String lastCalculationError;
+ 	private volatile BmsStringSnapshot latestSnapshot;
+ 	private volatile int consecutiveSnapshotFailures;
++	private long lastSuccessfulCaptureAt;
++	private long firstFailedCycleAt;
+ 	private long snapshotSequence;
+ 	private Config config;
+ 
+@@ -90,6 +93,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		this.hasCalculatedSoh = false;
+ 		this.latestSnapshot = null;
+ 		this.consecutiveSnapshotFailures = 0;
++		this.lastSuccessfulCaptureAt = 0;
++		this.firstFailedCycleAt = 0;
+ 		this.snapshotSequence = 0;
+ 	}
+ 
+@@ -105,6 +110,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		this.hasCalculatedSoh = false;
+ 		this.latestSnapshot = null;
+ 		this.consecutiveSnapshotFailures = 0;
++		this.lastSuccessfulCaptureAt = 0;
++		this.firstFailedCycleAt = 0;
+ 		this.snapshotSequence = 0;
+ 	}
+ 
+@@ -118,6 +125,8 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		this.hasCalculatedSoh = false;
+ 		this.latestSnapshot = null;
+ 		this.consecutiveSnapshotFailures = 0;
++		this.lastSuccessfulCaptureAt = 0;
++		this.firstFailedCycleAt = 0;
+ 		super.deactivate();
+ 	}
+ 
+@@ -145,13 +154,22 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 	 * reads only the last immutable snapshot published at the end of this method.
+ 	 */
+ 	public synchronized void calculateNow() throws Exception {
++		var cycleAt = System.currentTimeMillis();
+ 		try {
+-			this.calculateExistingString();
+-			this.lastCalculationError = null;
+-			this.consecutiveSnapshotFailures = 0;
++			var hasMeasurements = this.calculateExistingString(cycleAt);
++			if (hasMeasurements) {
++				this.lastCalculationError = null;
++				this.consecutiveSnapshotFailures = 0;
++			} else {
++				this.lastCalculationError = "No usable TA/TC measurement";
++				this.consecutiveSnapshotFailures++;
++			}
+ 		} catch (Exception e) {
+-			this.lastCalculationError = e.getClass().getSimpleName() + ": " + e.getMessage();
++			this.lastCalculationError = exceptionSummary(e);
+ 			this.consecutiveSnapshotFailures++;
++			if (this.firstFailedCycleAt == 0) {
++				this.firstFailedCycleAt = cycleAt;
++			}
+ 			throw e;
+ 		}
+ 	}
+@@ -165,7 +183,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		return message == null || message.isBlank() ? className : className + ": " + message;
+ 	}
+ 
+-	private void calculateExistingString() throws Exception {
++	private boolean calculateExistingString(long cycleAt) throws Exception {
+ 		this.hasCalculatedSoc = false;
+ 		this.hasCalculatedSoh = false;
+ 		/* These describe the current calculation cycle, not historic channel data. */
+@@ -177,6 +195,10 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		this.calculatedStringSoh = null;
+ 		var tc = this.tc();
+ 		var rawCurrent = tc.getStringCurrent().get();
++		var ambientRaw = tc.getAmbientTemperature().get();
++		var tcCommunicationFailed = tc instanceof ModbusComponent modbusComponent
++				&& modbusComponent.getModbusCommunicationFailed();
++		var previousSnapshot = this.latestSnapshot;
+ 		/*
+ 		 * BmsHuasuTcImpl already converts the Modbus signed-magnitude word to a
+ 		 * signed value in deci-amperes. Decode it exactly once in the driver; here
+@@ -190,8 +212,16 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		var resistances = new Double[count];
+ 		var socs = new Double[count];
+ 		var sohs = new Double[count];
++		var irs = new Double[count];
+ 		var availabilityWarnings = new String[count];
+-		var hasMeasurements = false;
++		/*
++		 * A TC ambient/current value alone is not a successful BMS interval: if all
++		 * TA modules fail, refreshing the snapshot timestamp from TC would keep
++		 * stale cell values live forever. A cycle is successful only when at least
++		 * one TA channel supplied data; a single missing TA therefore remains a
++		 * partial interval and does not count as a whole-interval failure.
++		 */
++		var hasTaMeasurements = false;
+ 		var calculatedSocCount = 0;
+ 		var calculatedSohCount = 0;
+ 
+@@ -204,25 +234,38 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 				// One missing TA must not prevent the remaining cells from being
+ 				// calculated and included in the string aggregate.
+ 				availabilityWarnings[offset] = "MISSING_COMPONENT";
++				copyPreviousCell(previousSnapshot, cell, offset, voltages, temperatures, resistances, socs, sohs, irs);
+ 				continue;
+ 			}
+ 			if (ta instanceof ModbusComponent modbusComponent && modbusComponent.getModbusCommunicationFailed()) {
+ 				availabilityWarnings[offset] = "MODBUS_COMMUNICATION_FAILED";
++				copyPreviousCell(previousSnapshot, cell, offset, voltages, temperatures, resistances, socs, sohs, irs);
+ 				continue;
+ 			}
+ 			var voltageRaw = ta.getBatteryVoltage().get();
+ 			var temperatureRaw = ta.getBatteryTemperature().get();
+ 			var resistanceRaw = ta.getBatteryInternalResistance().get();
+ 			if (voltageRaw == null && temperatureRaw == null && resistanceRaw == null) {
++				availabilityWarnings[offset] = "DATA_UNAVAILABLE";
++				copyPreviousCell(previousSnapshot, cell, offset, voltages, temperatures, resistances, socs, sohs, irs);
+ 				continue;
+ 			}
+-			hasMeasurements = true;
++			hasTaMeasurements = true;
++			if (voltageRaw == null || temperatureRaw == null || resistanceRaw == null) {
++				availabilityWarnings[offset] = "PARTIAL_DATA";
++			}
++			socs[offset] = previousCell(previousSnapshot, cell, BmsStringSnapshot.Cell::soc);
++			sohs[offset] = previousCell(previousSnapshot, cell, BmsStringSnapshot.Cell::soh);
+ 
+ 			if (voltageRaw != null) {
+ 				voltages[offset] = voltageRaw / 1000d;
++			} else {
++				voltages[offset] = previousCell(previousSnapshot, cell, BmsStringSnapshot.Cell::voltage);
+ 			}
+ 			if (temperatureRaw != null) {
+ 				temperatures[offset] = temperatureRaw / 10d;
++			} else {
++				temperatures[offset] = previousCell(previousSnapshot, cell, BmsStringSnapshot.Cell::temperature);
+ 			}
+ 			if (resistanceRaw != null) {
+ 				/* SoH is resistance-only; it must not wait for V, T or I. */
+@@ -233,6 +276,10 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 				this.calculatedSohCells.add(cell);
+ 				this.calculatedSohValues.put(cell, sohPercent);
+ 				calculatedSohCount++;
++			} else {
++				resistances[offset] = previousCell(previousSnapshot, cell, value -> value.internalResistance() == null
++						? null : value.internalResistance().doubleValue());
++				sohs[offset] = previousCell(previousSnapshot, cell, BmsStringSnapshot.Cell::soh);
+ 			}
+ 
+ 			/*
+@@ -241,7 +288,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 			 * with valid voltage from being reported. This also keeps a missing TC
+ 			 * current from invalidating an otherwise healthy string.
+ 			 */
+-			if (voltages[offset] != null) {
++			if (voltageRaw != null && voltages[offset] != null) {
+ 				var estimator = this.socEngines.computeIfAbsent(cell, ignored -> new SoCEngine(
+ 						this.config.cellCapacityAh(), this.config.cellCutoffVoltage(), this.config.cellFloatVoltage()));
+ 				if (estimator.isUsableVoltage(voltages[offset])) {
+@@ -257,22 +304,47 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 					this.calculatedSocCells.add(cell);
+ 					this.calculatedSocValues.put(cell, socPercent);
+ 					calculatedSocCount++;
++				} else if (availabilityWarnings[offset] == null) {
++					availabilityWarnings[offset] = "INVALID_DATA";
+ 				}
++			} else {
++				socs[offset] = previousCell(previousSnapshot, cell, BmsStringSnapshot.Cell::soc);
++			}
++			if (rawCurrent != null && resistances[offset] != null) {
++				irs[offset] = resistances[offset] * rawCurrent / 100_000d;
++			} else {
++				irs[offset] = previousCell(previousSnapshot, cell, BmsStringSnapshot.Cell::ir);
+ 			}
+ 		}
+ 		this.hasCalculatedSoc = calculatedSocCount > 0;
+ 		this.hasCalculatedSoh = calculatedSohCount > 0;
+-		this.calculatedStringSoc = this.hasCalculatedSoc ? Helper.calculateStringSOC(count, socs) : null;
+-		this.calculatedStringSoh = this.hasCalculatedSoh ? Helper.calculateStringSOH(count, sohs) : null;
+-		if (hasMeasurements) {
++		this.calculatedStringSoc = hasValue(socs) ? Helper.calculateStringSOC(count, socs)
++				: previousSnapshot == null ? null : previousSnapshot.stringSoc();
++		this.calculatedStringSoh = hasValue(sohs) ? Helper.calculateStringSOH(count, sohs)
++				: previousSnapshot == null ? null : previousSnapshot.stringSoh();
++		if (hasTaMeasurements) {
+ 			this.writeCalculatedTcChannels(tc, count, voltages, temperatures, resistances, socs, sohs);
+ 		}
+ 		// Publish all configured cell slots even if one or every device failed to
+ 		// provide values. Missing device data is represented only on that cell.
+-		var stringWarning = tc instanceof ModbusComponent modbusComponent && modbusComponent.getModbusCommunicationFailed()
++		var stringWarning = tcCommunicationFailed
+ 				? "MODBUS_COMMUNICATION_FAILED" : null;
+-		this.publishSnapshot(tc, rawCurrent, count, voltages, temperatures, resistances, socs, sohs,
+-				availabilityWarnings, stringWarning);
++		if (hasTaMeasurements || hasWarning(availabilityWarnings) || stringWarning != null) {
++			long capturedAt;
++			if (hasTaMeasurements) {
++				capturedAt = cycleAt;
++				this.lastSuccessfulCaptureAt = capturedAt;
++				this.firstFailedCycleAt = 0;
++			} else {
++				if (this.firstFailedCycleAt == 0) {
++					this.firstFailedCycleAt = cycleAt;
++				}
++				capturedAt = this.lastSuccessfulCaptureAt != 0 ? this.lastSuccessfulCaptureAt : this.firstFailedCycleAt;
++			}
++			this.publishSnapshot(previousSnapshot, rawCurrent, ambientRaw, count, voltages, temperatures, resistances, socs,
++				sohs, irs, availabilityWarnings, stringWarning, capturedAt);
++		}
++		return hasTaMeasurements;
+ 	}
+ 
+ 	/** Returns the last fully completed generation through one volatile read. */
+@@ -346,16 +418,16 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		return this.consecutiveSnapshotFailures;
+ 	}
+ 
+-	private void publishSnapshot(BmsHuasuTc tc, Integer rawCurrent, int count, Double[] voltages,
+-			Double[] temperatures, Double[] resistances, Double[] socs, Double[] sohs, String[] availabilityWarnings,
+-			String stringWarning) {
++	private void publishSnapshot(BmsStringSnapshot previousSnapshot, Integer rawCurrent, Integer ambientRaw, int count,
++			Double[] voltages,
++			Double[] temperatures, Double[] resistances, Double[] socs, Double[] sohs, Double[] irs,
++			String[] availabilityWarnings, String stringWarning, long capturedAt) {
+ 		var cells = new LinkedHashMap<Integer, BmsStringSnapshot.Cell>(count);
+ 		for (var offset = 0; offset < count; offset++) {
+ 			var resistance = resistances[offset] == null ? null : resistances[offset].intValue();
+-			var ir = resistance == null || rawCurrent == null ? null : resistance.doubleValue() * rawCurrent / 100_000d;
+ 			var cellId = offset + 1;
+ 			cells.put(cellId, new BmsStringSnapshot.Cell(cellId, voltages[offset], temperatures[offset], resistance,
+-					socs[offset], sohs[offset], ir, availabilityWarnings[offset]));
++					socs[offset], sohs[offset], irs[offset], availabilityWarnings[offset]));
+ 		}
+ 
+ 		var maxVoltage = Helper.getMaxVoltageBattery(count, voltages);
+@@ -364,11 +436,13 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		var minTemperature = Helper.getMinTemperatureBattery(count, temperatures);
+ 		var maxResistance = Helper.getMaxResistanceBattery(count, resistances);
+ 		var minResistance = Helper.getMinResistanceBattery(count, resistances);
+-		var ambientRaw = tc.getAmbientTemperature().get();
+-
+-		var complete = new BmsStringSnapshot(++this.snapshotSequence, System.currentTimeMillis(), count,
+-				ambientRaw == null ? null : ambientRaw / 10d,
+-				rawCurrent == null ? null : rawCurrent / 10d,
++		var ambientTemperature = ambientRaw == null
++				? previousSnapshot == null ? null : previousSnapshot.ambientTemperature() : ambientRaw / 10d;
++		var stringCurrent = rawCurrent == null
++				? previousSnapshot == null ? null : previousSnapshot.stringCurrent() : rawCurrent / 10d;
++		var complete = new BmsStringSnapshot(++this.snapshotSequence, capturedAt, count,
++				ambientTemperature,
++				stringCurrent,
+ 				this.calculatedStringSoc, this.calculatedStringSoh,
+ 				hasValue(voltages) ? Helper.calculateStringVoltage(count, voltages) : null,
+ 				hasPositiveValue(voltages) ? finite(Helper.getAverageVoltageBattery(count, voltages)) : null,
+@@ -414,6 +488,39 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
+ 		return result.index > 0 ? result.index : null;
+ 	}
+ 
++	private static boolean hasWarning(String[] warnings) {
++		for (var warning : warnings) {
++			if (warning != null) {
++				return true;
++			}
++		}
++		return false;
++	}
++
++	private static BmsStringSnapshot.Cell previousCell(BmsStringSnapshot snapshot, int cellId) {
++		return snapshot == null ? null : snapshot.cells().get(cellId);
++	}
++
++	private static <T> T previousCell(BmsStringSnapshot snapshot, int cellId,
++			Function<BmsStringSnapshot.Cell, T> value) {
++		var cell = previousCell(snapshot, cellId);
++		return cell == null ? null : value.apply(cell);
++	}
++
++	private static void copyPreviousCell(BmsStringSnapshot snapshot, int cellId, int offset, Double[] voltages,
++			Double[] temperatures, Double[] resistances, Double[] socs, Double[] sohs, Double[] irs) {
++		var cell = previousCell(snapshot, cellId);
++		if (cell == null) {
++			return;
++		}
++		voltages[offset] = cell.voltage();
++		temperatures[offset] = cell.temperature();
++		resistances[offset] = cell.internalResistance() == null ? null : cell.internalResistance().doubleValue();
++		socs[offset] = cell.soc();
++		sohs[offset] = cell.soh();
++		irs[offset] = cell.ir();
++	}
++
+ 	private void writeCalculatedTcChannels(BmsHuasuTc tc, int count, Double[] voltages, Double[] temperatures,
+ 			Double[] resistances, Double[] socs, Double[] sohs) {
+ 		var maxVoltage = Helper.getMaxVoltageBattery(count, voltages);

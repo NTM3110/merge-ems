@@ -8,12 +8,17 @@
     import { getPrimaryAlarmLabel, getStringAlarmReasons } from "$lib/services/alarm";
     import type { DashboardItem } from "$lib/interfaces/dashboard.interface";
 
-    import { getSiteName, setSiteName } from "$lib/services/site";
+    import {
+        DEFAULT_SITE_NAME,
+        MAX_SITE_NAME_LENGTH,
+        getSiteName,
+        setSiteName,
+    } from "$lib/services/site";
     import { showToast } from "$lib/services/toast.store";
     import { kbd } from "$lib/actions/kbd";
 
     /* ================= Site name ================= */
-    let siteName = "My Monitoring Site";
+    let siteName = DEFAULT_SITE_NAME;
     let siteNameDraft = "";
     let editingSite = false;
     let savingSiteName = false;
@@ -29,30 +34,28 @@
             showToast("Site name cannot be empty.", "error");
             return;
         }
+        if (newName.length > MAX_SITE_NAME_LENGTH) {
+            showToast(
+                `Site name cannot exceed ${MAX_SITE_NAME_LENGTH} characters.`,
+                "error"
+            );
+            return;
+        }
 
         savingSiteName = true;
 
         try {
-            await setSiteName(newName);
-
-            try {
-                const loadedName = await getSiteName();
-                siteName = loadedName;
-                siteNameDraft = loadedName;
-                showToast("Site name updated.", "success");
-            } catch {
-                siteName = newName;
-                siteNameDraft = newName;
-                showToast(
-                    "Site name updated (but could not verify).",
-                    "info"
-                );
-            }
-
+            const savedName = await setSiteName(newName);
+            siteName = savedName;
+            siteNameDraft = savedName;
+            showToast("Site name updated.", "success");
             editingSite = false;
         } catch (err) {
             console.error("[Site] Save failed:", err);
-            showToast("Error saving site name.", "error");
+            showToast(
+                err instanceof Error ? err.message : "Error saving site name.",
+                "error"
+            );
         } finally {
             savingSiteName = false;
         }
@@ -74,7 +77,17 @@
     let subscription: Subscription | null = null;
 
     onMount(async () => {
-        siteName = await getSiteName();
+        try {
+            siteName = await getSiteName();
+        } catch (error) {
+            console.error("[Site] Load failed:", error);
+            showToast(
+                error instanceof Error
+                    ? error.message
+                    : "Error loading site name.",
+                "error"
+            );
+        }
 
         subscription = getDashboardStatus().subscribe((data) => {
             items = data.map((item) => {
@@ -168,6 +181,7 @@
             {:else}
                 <input
                     bind:value={siteNameDraft}
+                    maxlength={MAX_SITE_NAME_LENGTH}
                     disabled={savingSiteName}
                     use:kbd
                 />

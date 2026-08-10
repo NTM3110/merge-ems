@@ -1,0 +1,30 @@
+{
+  "id": "implement-discharge-calibration",
+  "name": "implement-discharge-calibration",
+  "title": "Implement discharge calibration",
+  "description": "Align discharge-calibration execution and persistence with the shared current-sign contract and operational policy.",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "shou",
+  "assignee": "shou",
+  "createdAt": "2026-08-07",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "string-readiness-diagnostics",
+  "relatedFiles": [
+    ".trellis/tasks/08-05-string-readiness-diagnostics/research/phat-hien-che-do-nap-va-baseline.md",
+    "maxiems/io.openems.edge.bms.platform/src/io/openems/edge/bms/platform/discharge/DischargeCalibrationService.java",
+    "maxicom-bms-svelte/src/routes/(app)/setting/discharge-calibration/+page.svelte"
+  ],
+  "notes": "",
+  "meta": {}
+}

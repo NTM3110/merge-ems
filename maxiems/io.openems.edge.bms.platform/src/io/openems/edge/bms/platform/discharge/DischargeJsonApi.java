@@ -1,5 +1,6 @@
 package io.openems.edge.bms.platform.discharge;
 
+import java.sql.ResultSet;
 import java.time.Instant;
 
 import org.osgi.service.component.annotations.Component;
@@ -10,7 +11,9 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 
 import io.openems.common.jsonrpc.base.GenericJsonrpcResponseSuccess;
+import io.openems.edge.bms.platform.auth.AuthenticatedPrincipal;
 import io.openems.edge.bms.platform.auth.PlatformAuthenticationService;
+import io.openems.edge.bms.platform.auth.PlatformRole;
 import io.openems.edge.bms.platform.persistence.BmsDatabase;
 import io.openems.edge.common.jsonapi.JsonApi;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
@@ -18,28 +21,343 @@ import io.openems.edge.common.jsonapi.JsonApiBuilder;
 /** JSON-RPC facade for the Svelte discharge-calibration page. */
 @Component(property = "entry=edge.websocket.root")
 public class DischargeJsonApi implements JsonApi {
-	@Reference private PlatformAuthenticationService authentication;
-	@Reference private DischargeCalibrationService service;
-	@Reference private BmsDatabase database;
-	@Override public void buildJsonApiRoutes(JsonApiBuilder b) {
-		b.handleRequest("bms.tools.discharge.create", c -> { auth(c.getRequest().getParams()); this.service.create(integer(c.getRequest().getParams(),"stringIndex"), Instant.parse(string(c.getRequest().getParams(),"startTime")), bool(c.getRequest().getParams(),"automaticMode",true), number(c.getRequest().getParams(),"automaticStartCurrentA",6), optional(c.getRequest().getParams(),"eventType","BASELINE_CALIBRATION"), nullableNumber(c.getRequest().getParams(),"ratedCapacityAh")); return new GenericJsonrpcResponseSuccess(c.getRequest().getId()); });
-		b.handleRequest("bms.tools.discharge.list", c -> { auth(c.getRequest().getParams()); return new GenericJsonrpcResponseSuccess(c.getRequest().getId(), events()); });
-		b.handleRequest("bms.tools.discharge.samples", c -> { auth(c.getRequest().getParams()); return new GenericJsonrpcResponseSuccess(c.getRequest().getId(), samples(integer(c.getRequest().getParams(),"eventId"))); });
-		b.handleRequest("bms.tools.discharge.getConfig", c -> { auth(c.getRequest().getParams()); return new GenericJsonrpcResponseSuccess(c.getRequest().getId(), config()); });
-		b.handleRequest("bms.tools.discharge.saveConfig", c -> { auth(c.getRequest().getParams()); saveConfig(c.getRequest().getParams()); return new GenericJsonrpcResponseSuccess(c.getRequest().getId(), config()); });
-		b.handleRequest("bms.tools.discharge.stop", c -> { auth(c.getRequest().getParams()); this.service.stop(integer(c.getRequest().getParams(),"id")); return new GenericJsonrpcResponseSuccess(c.getRequest().getId()); });
-		b.handleRequest("bms.tools.discharge.delete", c -> { auth(c.getRequest().getParams()); this.service.delete(integer(c.getRequest().getParams(),"id")); return new GenericJsonrpcResponseSuccess(c.getRequest().getId()); });
-		b.handleRequest("bms.tools.discharge.activateBaseline", c -> { auth(c.getRequest().getParams()); this.service.activateBaseline(integer(c.getRequest().getParams(),"stringIndex"), integer(c.getRequest().getParams(),"id")); return new GenericJsonrpcResponseSuccess(c.getRequest().getId()); });
-		b.handleRequest("bms.tools.discharge.curve", c -> { auth(c.getRequest().getParams()); return new GenericJsonrpcResponseSuccess(c.getRequest().getId(), curve(integer(c.getRequest().getParams(),"stringIndex"))); });
-		b.handleRequest("bms.tools.discharge.promoteCurve", c -> { auth(c.getRequest().getParams()); promoteCurve(integer(c.getRequest().getParams(),"stringIndex"), integer(c.getRequest().getParams(),"sourceEventId")); return new GenericJsonrpcResponseSuccess(c.getRequest().getId()); });
+
+	@Reference
+	private PlatformAuthenticationService authentication;
+	@Reference
+	private DischargeCalibrationService service;
+	@Reference
+	private BmsDatabase database;
+
+	@Override
+	public void buildJsonApiRoutes(JsonApiBuilder builder) {
+		builder.handleRequest("bms.tools.discharge.create", call -> {
+			var params = call.getRequest().getParams();
+			this.authorizeMutation(params);
+			this.service.create(integer(params, "stringIndex"), Instant.parse(string(params, "startTime")),
+					bool(params, "automaticMode", true), number(params, "automaticStartCurrentA", 6),
+					optional(params, "eventType", "BASELINE_CALIBRATION"), nullableNumber(params, "ratedCapacityAh"));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
+		});
+		builder.handleRequest("bms.tools.discharge.list", call -> {
+			this.authenticate(call.getRequest().getParams());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.events());
+		});
+		builder.handleRequest("bms.tools.discharge.samples", call -> {
+			var params = call.getRequest().getParams();
+			this.authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.samples(integer(params, "eventId")));
+		});
+		builder.handleRequest("bms.tools.discharge.getConfig", call -> {
+			this.authenticate(call.getRequest().getParams());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.config());
+		});
+		builder.handleRequest("bms.tools.discharge.saveConfig", call -> {
+			var params = call.getRequest().getParams();
+			this.authorizeMutation(params);
+			this.saveConfig(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.config());
+		});
+		builder.handleRequest("bms.tools.discharge.stop", call -> {
+			var params = call.getRequest().getParams();
+			this.authorizeMutation(params);
+			this.service.stop(integer(params, "id"));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
+		});
+		builder.handleRequest("bms.tools.discharge.delete", call -> {
+			var params = call.getRequest().getParams();
+			this.authorizeMutation(params);
+			this.service.delete(integer(params, "id"));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
+		});
+		builder.handleRequest("bms.tools.discharge.activateBaseline", call -> {
+			var params = call.getRequest().getParams();
+			this.authorizeMutation(params);
+			this.service.activateBaseline(integer(params, "stringIndex"), integer(params, "id"));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
+		});
+		builder.handleRequest("bms.tools.discharge.curve", call -> {
+			var params = call.getRequest().getParams();
+			this.authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), this.curve(integer(params, "stringIndex")));
+		});
+		builder.handleRequest("bms.tools.discharge.promoteCurve", call -> {
+			var params = call.getRequest().getParams();
+			this.authorizeMutation(params);
+			this.promoteCurve(integer(params, "stringIndex"), integer(params, "sourceEventId"));
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId());
+		});
 	}
-	private void auth(JsonObject p){if(this.authentication.authenticateToken(string(p,"token")).isEmpty())throw new SecurityException("BMS session is invalid or expired");}
-	private JsonObject events(){var out=new JsonObject();var a=new JsonArray();try(var c=database.getConnection();var s=c.prepareStatement("SELECT e.id,bs.string_key,e.event_type,e.baseline_event_id,e.current_a,e.used_ah,e.nominal_capacity_ah,e.baseline_reference_ah,e.computed_soh,e.endpoint_reached,e.active_baseline,e.automatic_mode,e.automatic_start_current_a,e.sample_interval_seconds,e.time_scale_factor,e.status,e.failure_reason,e.start_time,e.end_time,e.created_at,e.updated_at FROM bms.discharge_event e JOIN bms.bms_string bs ON bs.id=e.string_id ORDER BY e.id DESC");var r=s.executeQuery()){while(r.next()){var x=new JsonObject();x.addProperty("id",r.getLong(1));x.addProperty("strId",r.getString(2));x.addProperty("eventType",r.getString(3));add(x,"baselineEventId",r.getObject(4,Long.class));add(x,"current",number(r,5));add(x,"usedAh",number(r,6));add(x,"nominalCapacityAh",number(r,7));add(x,"baselineReferenceAh",number(r,8));add(x,"computedSoh",number(r,9));x.addProperty("endpointReached",r.getBoolean(10));x.addProperty("startedFull",false);x.addProperty("activeBaseline",r.getBoolean(11));x.addProperty("automaticMode",r.getBoolean(12));add(x,"automaticStartCurrentA",number(r,13));x.addProperty("sampleIntervalSeconds",r.getInt(14));add(x,"timeScaleFactor",number(r,15));x.addProperty("status",r.getString(16));if(r.getString(17)==null)x.add("failureReason",JsonNull.INSTANCE);else x.addProperty("failureReason",r.getString(17));x.addProperty("startTime",r.getTimestamp(18).toInstant().toString());if(r.getTimestamp(19)==null)x.add("endTime",JsonNull.INSTANCE);else x.addProperty("endTime",r.getTimestamp(19).toInstant().toString());x.addProperty("createdAt",r.getTimestamp(20).toInstant().toString());x.addProperty("updatedAt",r.getTimestamp(21).toInstant().toString());x.add("baselineUsedAh",JsonNull.INSTANCE);x.add("baselineCapacitySource",JsonNull.INSTANCE);x.add("vcutoffSocPct",JsonNull.INSTANCE);a.add(x);}}catch(Exception e){throw new IllegalStateException(e);}out.add("events",a);return out;}
-	private JsonObject samples(int id){var out=new JsonObject();var a=new JsonArray();try(var c=database.getConnection();var s=c.prepareStatement("SELECT ds.id,ds.sample_time,ds.avg_voltage_v,ds.current_a,ds.delta_seconds,ds.used_ah,ds.temperature_c,e.string_id FROM bms.discharge_sample ds JOIN bms.discharge_event e ON e.id=ds.event_id WHERE ds.event_id=? ORDER BY ds.sample_time")){s.setInt(1,id);try(var r=s.executeQuery()){while(r.next()){var x=new JsonObject();x.addProperty("id",r.getLong(1));x.addProperty("sampleTime",r.getTimestamp(2).toInstant().toString());add(x,"avgVoltageV",number(r,3));add(x,"currentA",number(r,4));add(x,"deltaSeconds",number(r,5));add(x,"usedAh",number(r,6));add(x,"temperatureC",number(r,7));x.addProperty("eventId",id);x.addProperty("strId",r.getObject(8).toString());a.add(x);}}}catch(Exception e){throw new IllegalStateException(e);}out.add("samples",a);return out;}
-	private JsonObject config(){try(var c=database.getConnection()){ensureConfig(c);try(var s=c.prepareStatement("SELECT id,direction,automatic_mode,automatic_start_current_a,automatic_stop_current_a,sample_interval_seconds,time_scale_factor,invalid_sample_limit,rising_voltage_sample_limit,updated_at FROM bms.discharge_calibration_config WHERE id=1");var r=s.executeQuery()){r.next();var x=new JsonObject();x.addProperty("id",r.getInt(1));x.addProperty("dischargeCurrentDirection",r.getString(2));x.addProperty("automaticMode",r.getBoolean(3));x.addProperty("automaticStartCurrentA",r.getDouble(4));x.addProperty("automaticStopCurrentA",r.getDouble(5));x.addProperty("sampleIntervalSeconds",r.getInt(6));x.addProperty("timeScaleFactor",r.getDouble(7));x.addProperty("invalidSampleLimit",r.getInt(8));x.addProperty("risingVoltageSampleLimit",r.getInt(9));if(r.getTimestamp(10)==null)x.add("updatedAt",JsonNull.INSTANCE);else x.addProperty("updatedAt",r.getTimestamp(10).toInstant().toString());return x;}}catch(Exception e){throw new IllegalStateException(e);}}
-	private void saveConfig(JsonObject p){try(var c=database.getConnection()){ensureConfig(c);try(var s=c.prepareStatement("UPDATE bms.discharge_calibration_config SET direction=?,automatic_mode=?,automatic_start_current_a=?,automatic_stop_current_a=?,sample_interval_seconds=?,time_scale_factor=?,invalid_sample_limit=?,rising_voltage_sample_limit=?,updated_at=now() WHERE id=1")){s.setString(1,optional(p,"dischargeCurrentDirection","NEGATIVE"));s.setBoolean(2,bool(p,"automaticMode",true));s.setDouble(3,number(p,"automaticStartCurrentA",6));s.setDouble(4,number(p,"automaticStopCurrentA",1));s.setInt(5,integer(p,"sampleIntervalSeconds"));s.setDouble(6,number(p,"timeScaleFactor",1));s.setInt(7,integer(p,"invalidSampleLimit"));s.setInt(8,integer(p,"risingVoltageSampleLimit"));s.executeUpdate();}}catch(Exception e){throw new IllegalStateException(e);}}
-	private void ensureConfig(java.sql.Connection c) throws Exception {try(var s=c.prepareStatement("INSERT INTO bms.discharge_calibration_config(id,direction,automatic_mode,automatic_start_current_a,automatic_stop_current_a,sample_interval_seconds,time_scale_factor,invalid_sample_limit,rising_voltage_sample_limit) VALUES(1,'NEGATIVE',true,6,1,1800,1,10,10) ON CONFLICT (id) DO NOTHING")){s.executeUpdate();}}
-	private JsonObject curve(int stringIndex){var out=new JsonObject();var a=new JsonArray();try(var c=database.getConnection();var s=c.prepareStatement("SELECT p.id,bs.string_key,p.source_event_id,p.soc_pct,p.voltage_v,p.sample_count,p.active,p.created_at FROM bms.soc_voltage_curve p JOIN bms.bms_string bs ON bs.id=p.string_id WHERE bs.string_index=? ORDER BY p.soc_pct")){s.setInt(1,stringIndex);try(var r=s.executeQuery()){while(r.next()){var x=new JsonObject();x.addProperty("id",r.getLong(1));x.addProperty("strId",r.getString(2));x.addProperty("sourceEventId",r.getLong(3));x.addProperty("socPct",r.getDouble(4));x.addProperty("voltageV",r.getDouble(5));x.addProperty("sampleCount",r.getInt(6));x.addProperty("active",r.getBoolean(7));x.addProperty("createdAt",r.getTimestamp(8).toInstant().toString());a.add(x);}}}catch(Exception e){throw new IllegalStateException(e);}out.add("points",a);return out;}
-	private void promoteCurve(int stringIndex,int sourceEventId){try(var c=database.getConnection();var clear=c.prepareStatement("UPDATE bms.soc_voltage_curve SET active=false WHERE string_id=(SELECT id FROM bms.bms_string WHERE string_index=?)");var set=c.prepareStatement("UPDATE bms.soc_voltage_curve SET active=true WHERE string_id=(SELECT id FROM bms.bms_string WHERE string_index=?) AND source_event_id=?")){clear.setInt(1,stringIndex);clear.executeUpdate();set.setInt(1,stringIndex);set.setInt(2,sourceEventId);set.executeUpdate();}catch(Exception e){throw new IllegalStateException(e);}}
-	private static void add(JsonObject o,String k,Number n){if(n==null)o.add(k,JsonNull.INSTANCE);else o.addProperty(k,n);} private static Double number(java.sql.ResultSet r,int column) throws java.sql.SQLException {var value=r.getBigDecimal(column);return value==null?null:value.doubleValue();} private static String string(JsonObject p,String k){if(!p.has(k)||p.get(k).isJsonNull())throw new IllegalArgumentException("Missing "+k);return p.get(k).getAsString();} private static String optional(JsonObject p,String k,String d){return !p.has(k)||p.get(k).isJsonNull()?d:p.get(k).getAsString();} private static int integer(JsonObject p,String k){return p.get(k).getAsInt();} private static boolean bool(JsonObject p,String k,boolean d){return !p.has(k)?d:p.get(k).getAsBoolean();} private static double number(JsonObject p,String k,double d){return !p.has(k)?d:p.get(k).getAsDouble();} private static Double nullableNumber(JsonObject p,String k){return !p.has(k)||p.get(k).isJsonNull()?null:p.get(k).getAsDouble();}
+
+	private AuthenticatedPrincipal authenticate(JsonObject params) {
+		if (!params.has("token") || !params.get("token").isJsonPrimitive()
+				|| !params.getAsJsonPrimitive("token").isString() || params.get("token").getAsString().isBlank()) {
+			throw new SecurityException("BMS session is invalid or expired");
+		}
+		return this.authentication.authenticateToken(params.get("token").getAsString())
+				.orElseThrow(() -> new SecurityException("BMS session is invalid or expired"));
+	}
+
+	private void authorizeMutation(JsonObject params) {
+		if (!this.authenticate(params).hasRole(PlatformRole.PLATFORM_ADMIN)) {
+			throw new SecurityException("Administrator permission is required");
+		}
+	}
+
+	private JsonObject events() {
+		var output = new JsonObject();
+		var events = new JsonArray();
+		var sql = """
+				SELECT e.id,bs.string_key,e.event_type,e.baseline_event_id,e.current_a,e.raw_current_a,
+					e.domain_current_a,e.current_direction,e.current_provenance,e.used_ah,e.nominal_capacity_ah,
+					e.baseline_reference_ah,e.computed_soh,e.endpoint_reached,e.active_baseline,e.automatic_mode,
+					e.automatic_start_current_a,e.automatic_stop_current_a,e.sample_interval_seconds,
+					e.time_scale_factor,e.status,e.failure_reason,e.start_time,e.end_time,e.created_at,e.updated_at
+				FROM bms.discharge_event e JOIN bms.bms_string bs ON bs.id=e.string_id ORDER BY e.id DESC
+				""";
+		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement(sql);
+				var result = statement.executeQuery()) {
+			while (result.next()) {
+				var event = new JsonObject();
+				event.addProperty("id", result.getLong(1));
+				event.addProperty("strId", result.getString(2));
+				event.addProperty("eventType", result.getString(3));
+				add(event, "baselineEventId", result.getObject(4, Long.class));
+				addCurrentFields(event, number(result, 5), number(result, 6), number(result, 7), result.getString(8),
+						result.getString(9), null);
+				add(event, "usedAh", number(result, 10));
+				add(event, "nominalCapacityAh", number(result, 11));
+				add(event, "baselineReferenceAh", number(result, 12));
+				add(event, "computedSoh", number(result, 13));
+				event.addProperty("endpointReached", result.getBoolean(14));
+				event.addProperty("startedFull", false);
+				event.addProperty("activeBaseline", result.getBoolean(15));
+				event.addProperty("automaticMode", result.getBoolean(16));
+				add(event, "automaticStartCurrentA", number(result, 17));
+				add(event, "automaticStopCurrentA", number(result, 18));
+				event.addProperty("sampleIntervalSeconds", result.getInt(19));
+				add(event, "timeScaleFactor", number(result, 20));
+				event.addProperty("status", result.getString(21));
+				add(event, "failureReason", result.getString(22));
+				event.addProperty("startTime", result.getTimestamp(23).toInstant().toString());
+				add(event, "endTime", instant(result, 24));
+				event.addProperty("createdAt", result.getTimestamp(25).toInstant().toString());
+				event.addProperty("updatedAt", result.getTimestamp(26).toInstant().toString());
+				event.add("baselineUsedAh", JsonNull.INSTANCE);
+				event.add("baselineCapacitySource", JsonNull.INSTANCE);
+				event.add("vcutoffSocPct", JsonNull.INSTANCE);
+				events.add(event);
+			}
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+		output.add("events", events);
+		return output;
+	}
+
+	private JsonObject samples(int eventId) {
+		var output = new JsonObject();
+		var samples = new JsonArray();
+		var sql = """
+				SELECT ds.id,ds.sample_time,ds.avg_voltage_v,ds.current_a,ds.raw_current_a,ds.domain_current_a,
+					ds.current_direction,ds.current_provenance,ds.sample_valid,ds.delta_seconds,ds.used_ah,
+					ds.temperature_c,bs.string_key
+				FROM bms.discharge_sample ds
+				JOIN bms.discharge_event e ON e.id=ds.event_id
+				JOIN bms.bms_string bs ON bs.id=e.string_id
+				WHERE ds.event_id=? ORDER BY ds.sample_time
+				""";
+		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement(sql)) {
+			statement.setInt(1, eventId);
+			try (var result = statement.executeQuery()) {
+				while (result.next()) {
+					var sample = new JsonObject();
+					sample.addProperty("id", result.getLong(1));
+					sample.addProperty("sampleTime", result.getTimestamp(2).toInstant().toString());
+					add(sample, "avgVoltageV", number(result, 3));
+					addCurrentFields(sample, number(result, 4), number(result, 5), number(result, 6),
+							result.getString(7), result.getString(8), result.getObject(9, Boolean.class));
+					add(sample, "deltaSeconds", number(result, 10));
+					add(sample, "usedAh", number(result, 11));
+					add(sample, "temperatureC", number(result, 12));
+					sample.addProperty("eventId", eventId);
+					sample.addProperty("strId", result.getString(13));
+					samples.add(sample);
+				}
+			}
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+		output.add("samples", samples);
+		return output;
+	}
+
+	/** Adds both the backward-compatible value and its explicit sign provenance. */
+	static void addCurrentFields(JsonObject json, Double legacyCurrent, Double rawCurrent, Double domainCurrent,
+			String direction, String provenance, Boolean sampleValid) {
+		add(json, json.has("sampleTime") ? "currentA" : "current", legacyCurrent);
+		add(json, "rawCurrentA", rawCurrent);
+		add(json, "domainCurrentA", domainCurrent);
+		add(json, "currentDirection", direction);
+		json.addProperty("currentProvenance", provenance == null ? "LEGACY_UNKNOWN" : provenance);
+		if (json.has("sampleTime")) {
+			if (sampleValid == null) json.add("sampleValid", JsonNull.INSTANCE);
+			else json.addProperty("sampleValid", sampleValid);
+		}
+	}
+
+	private JsonObject config() {
+		try (var connection = this.database.getConnection()) {
+			this.ensureConfig(connection);
+			try (var statement = connection.prepareStatement("SELECT id,direction,automatic_mode,automatic_start_current_a,automatic_stop_current_a,sample_interval_seconds,time_scale_factor,invalid_sample_limit,rising_voltage_sample_limit,updated_at FROM bms.discharge_calibration_config WHERE id=1");
+					var result = statement.executeQuery()) {
+				result.next();
+				var config = new JsonObject();
+				config.addProperty("id", result.getInt(1));
+				config.addProperty("dischargeCurrentDirection", result.getString(2));
+				config.addProperty("automaticMode", result.getBoolean(3));
+				config.addProperty("automaticStartCurrentA", result.getDouble(4));
+				config.addProperty("automaticStopCurrentA", result.getDouble(5));
+				config.addProperty("sampleIntervalSeconds", result.getInt(6));
+				config.addProperty("timeScaleFactor", result.getDouble(7));
+				config.addProperty("invalidSampleLimit", result.getInt(8));
+				config.addProperty("risingVoltageSampleLimit", result.getInt(9));
+				add(config, "updatedAt", instant(result, 10));
+				return config;
+			}
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	private void saveConfig(JsonObject params) {
+		var direction = DischargeCurrentDirection.parse(string(params, "dischargeCurrentDirection"));
+		var startCurrent = nonNegative(number(params, "automaticStartCurrentA", 6), "Auto start current");
+		var stopCurrent = nonNegative(number(params, "automaticStopCurrentA", 1), "Auto stop current");
+		var interval = positiveInteger(params, "sampleIntervalSeconds");
+		var scale = positive(number(params, "timeScaleFactor", 1), "Time scale factor");
+		var invalidLimit = positiveInteger(params, "invalidSampleLimit");
+		var risingLimit = positiveInteger(params, "risingVoltageSampleLimit");
+		try (var connection = this.database.getConnection()) {
+			this.ensureConfig(connection);
+			try (var statement = connection.prepareStatement("UPDATE bms.discharge_calibration_config SET direction=?,automatic_mode=?,automatic_start_current_a=?,automatic_stop_current_a=?,sample_interval_seconds=?,time_scale_factor=?,invalid_sample_limit=?,rising_voltage_sample_limit=?,updated_at=now() WHERE id=1")) {
+				statement.setString(1, direction.name());
+				statement.setBoolean(2, bool(params, "automaticMode", true));
+				statement.setDouble(3, startCurrent);
+				statement.setDouble(4, stopCurrent);
+				statement.setInt(5, interval);
+				statement.setDouble(6, scale);
+				statement.setInt(7, invalidLimit);
+				statement.setInt(8, risingLimit);
+				statement.executeUpdate();
+			}
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	private void ensureConfig(java.sql.Connection connection) throws Exception {
+		try (var statement = connection.prepareStatement("INSERT INTO bms.discharge_calibration_config(id,direction,automatic_mode,automatic_start_current_a,automatic_stop_current_a,sample_interval_seconds,time_scale_factor,invalid_sample_limit,rising_voltage_sample_limit) VALUES(1,'NEGATIVE',true,6,1,1800,1,10,10) ON CONFLICT (id) DO NOTHING")) {
+			statement.executeUpdate();
+		}
+	}
+
+	private JsonObject curve(int stringIndex) {
+		var output = new JsonObject();
+		var points = new JsonArray();
+		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement("SELECT p.id,bs.string_key,p.source_event_id,p.soc_pct,p.voltage_v,p.sample_count,p.active,p.created_at FROM bms.soc_voltage_curve p JOIN bms.bms_string bs ON bs.id=p.string_id WHERE bs.string_index=? ORDER BY p.soc_pct")) {
+			statement.setInt(1, stringIndex);
+			try (var result = statement.executeQuery()) {
+				while (result.next()) {
+					var point = new JsonObject();
+					point.addProperty("id", result.getLong(1)); point.addProperty("strId", result.getString(2));
+					point.addProperty("sourceEventId", result.getLong(3)); point.addProperty("socPct", result.getDouble(4));
+					point.addProperty("voltageV", result.getDouble(5)); point.addProperty("sampleCount", result.getInt(6));
+					point.addProperty("active", result.getBoolean(7)); point.addProperty("createdAt", result.getTimestamp(8).toInstant().toString());
+					points.add(point);
+				}
+			}
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+		output.add("points", points);
+		return output;
+	}
+
+	private void promoteCurve(int stringIndex, int sourceEventId) {
+		try (var connection = this.database.getConnection();
+				var clear = connection.prepareStatement("UPDATE bms.soc_voltage_curve SET active=false WHERE string_id=(SELECT id FROM bms.bms_string WHERE string_index=?)");
+				var set = connection.prepareStatement("UPDATE bms.soc_voltage_curve SET active=true WHERE string_id=(SELECT id FROM bms.bms_string WHERE string_index=?) AND source_event_id=?")) {
+			clear.setInt(1, stringIndex); clear.executeUpdate();
+			set.setInt(1, stringIndex); set.setInt(2, sourceEventId); set.executeUpdate();
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	private static void add(JsonObject json, String key, Number value) {
+		if (value == null) json.add(key, JsonNull.INSTANCE); else json.addProperty(key, value);
+	}
+
+	private static void add(JsonObject json, String key, String value) {
+		if (value == null) json.add(key, JsonNull.INSTANCE); else json.addProperty(key, value);
+	}
+
+	private static Double number(ResultSet result, int column) throws java.sql.SQLException {
+		var value = result.getBigDecimal(column);
+		return value == null ? null : value.doubleValue();
+	}
+
+	private static String instant(ResultSet result, int column) throws java.sql.SQLException {
+		var value = result.getTimestamp(column);
+		return value == null ? null : value.toInstant().toString();
+	}
+
+	private static String string(JsonObject params, String key) {
+		if (!params.has(key) || !params.get(key).isJsonPrimitive()
+				|| !params.getAsJsonPrimitive(key).isString()) throw new IllegalArgumentException("Missing " + key);
+		return params.get(key).getAsString();
+	}
+
+	private static String optional(JsonObject params, String key, String defaultValue) {
+		return !params.has(key) || params.get(key).isJsonNull() ? defaultValue : params.get(key).getAsString();
+	}
+
+	private static int integer(JsonObject params, String key) {
+		if (!params.has(key)) throw new IllegalArgumentException("Missing " + key);
+		return params.get(key).getAsInt();
+	}
+
+	private static int positiveInteger(JsonObject params, String key) {
+		var value = integer(params, key);
+		if (value <= 0) throw new IllegalArgumentException(key + " must be greater than zero");
+		return value;
+	}
+
+	private static boolean bool(JsonObject params, String key, boolean defaultValue) {
+		return !params.has(key) ? defaultValue : params.get(key).getAsBoolean();
+	}
+
+	private static double number(JsonObject params, String key, double defaultValue) {
+		var value = !params.has(key) ? defaultValue : params.get(key).getAsDouble();
+		if (!Double.isFinite(value)) throw new IllegalArgumentException(key + " must be finite");
+		return value;
+	}
+
+	private static Double nullableNumber(JsonObject params, String key) {
+		if (!params.has(key) || params.get(key).isJsonNull()) return null;
+		var value = params.get(key).getAsDouble();
+		if (!Double.isFinite(value)) throw new IllegalArgumentException(key + " must be finite");
+		return value;
+	}
+
+	private static double positive(double value, String label) {
+		if (value <= 0) throw new IllegalArgumentException(label + " must be greater than zero");
+		return value;
+	}
+
+	private static double nonNegative(double value, String label) {
+		if (value < 0) throw new IllegalArgumentException(label + " must not be negative");
+		return value;
+	}
 }

@@ -21,6 +21,9 @@ before changing component lifecycle behavior.
 - Eliminate the measured ConfigAdmin activation storm by writing exact initial
   TA/TC `Modbus.target` filters and reconciling string configurations
   differentially instead of deleting and recreating the complete string.
+- Prevent ConfigAdmin event bursts during bulk TA creation from making the OSGi
+  validator restart components that are still within the normal activation
+  window.
 
 ## Requirements
 
@@ -61,6 +64,8 @@ before changing component lifecycle behavior.
 - Focused tests cover exact initial targets, differential resize, selective
   updates, rollback, full-delete verification, retained identities, and
   calculator sequence reset after modification.
+- Focused validator tests cover rapid repeated observations, elapsed activation
+  grace, monotonic-clock wraparound, and candidate reset after recovery.
 - A target-hardware test report identifies the dominant readiness bottleneck for
   a production-size string.
 

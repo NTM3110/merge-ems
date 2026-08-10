@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Quality review must verify the executable BMS snapshot contract and stale boundary."}
+{"file":".trellis/tasks/07-28-maxiems-bms-migration-handoff/research/investigation.md","reason":"Known migration risks and environment blockers for final verification."}
+{"file": ".trellis/tasks/07-28-maxiems-bms-migration-handoff/research/kiosk-keyboard-deployment.md", "reason": "Review keyboard controller and deployment boundaries."}
+{"file": ".trellis/tasks/07-28-maxiems-bms-migration-handoff/research/platform-readiness-and-kiosk-startup.md", "reason": "Review readiness and kiosk startup boundaries."}

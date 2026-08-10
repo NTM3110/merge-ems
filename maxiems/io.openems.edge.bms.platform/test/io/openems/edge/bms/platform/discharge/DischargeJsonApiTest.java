@@ -1,0 +1,126 @@
+package io.openems.edge.bms.platform.discharge;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+import org.junit.Test;
+
+import com.google.gson.JsonObject;
+
+import io.openems.edge.bms.platform.auth.AuthenticatedPrincipal;
+import io.openems.edge.bms.platform.auth.PlatformAuthenticationService;
+import io.openems.edge.bms.platform.auth.PlatformRole;
+
+public class DischargeJsonApiTest {
+
+	@Test
+	public void serializesNewCurrentWithEventProvenance() {
+		var event = new JsonObject();
+		DischargeJsonApi.addCurrentFields(event, 7.5, -7.5, 7.5, "NEGATIVE", "EVENT_DIRECTION", null);
+
+		assertEquals(7.5, event.get("current").getAsDouble(), 0.000001);
+		assertEquals(-7.5, event.get("rawCurrentA").getAsDouble(), 0.000001);
+		assertEquals(7.5, event.get("domainCurrentA").getAsDouble(), 0.000001);
+		assertEquals("NEGATIVE", event.get("currentDirection").getAsString());
+		assertEquals("EVENT_DIRECTION", event.get("currentProvenance").getAsString());
+	}
+
+	@Test
+	public void serializesLegacyCurrentWithoutReinterpretingIt() {
+		var sample = new JsonObject();
+		sample.addProperty("sampleTime", "2026-08-07T00:00:00Z");
+		DischargeJsonApi.addCurrentFields(sample, -9.0, null, null, null, null, null);
+
+		assertEquals(-9.0, sample.get("currentA").getAsDouble(), 0.000001);
+		assertTrue(sample.get("rawCurrentA").isJsonNull());
+		assertTrue(sample.get("domainCurrentA").isJsonNull());
+		assertTrue(sample.get("currentDirection").isJsonNull());
+		assertEquals("LEGACY_UNKNOWN", sample.get("currentProvenance").getAsString());
+		assertTrue(sample.get("sampleValid").isJsonNull());
+	}
+
+	@Test
+	public void readsAllowAuthenticatedOperatorsButMutationsRequirePlatformAdmin() throws Exception {
+		var operatorApi = api(Set.of(PlatformRole.BMS_OPERATOR));
+		assertEquals("operator", invokeAuthenticate(operatorApi, params()).username());
+		assertDeniedMutation(operatorApi);
+
+		invokeAuthorizeMutation(api(Set.of(PlatformRole.PLATFORM_ADMIN)), params());
+		assertDeniedMutation(api(null));
+	}
+
+	private static void assertDeniedMutation(DischargeJsonApi api) throws Exception {
+		var exception = assertThrows(InvocationTargetException.class, () -> invokeAuthorizeMutation(api, params()));
+		assertFalse(exception.getCause() == null);
+		assertTrue(exception.getCause() instanceof SecurityException);
+	}
+
+	private static DischargeJsonApi api(Set<PlatformRole> roles) throws ReflectiveOperationException {
+		var api = new DischargeJsonApi();
+		Field field = DischargeJsonApi.class.getDeclaredField("authentication");
+		field.setAccessible(true);
+		field.set(api, new Authentication(roles));
+		return api;
+	}
+
+	private static JsonObject params() {
+		var params = new JsonObject();
+		params.addProperty("token", "valid-token");
+		return params;
+	}
+
+	private static AuthenticatedPrincipal invokeAuthenticate(DischargeJsonApi api, JsonObject params) throws Exception {
+		Method method = DischargeJsonApi.class.getDeclaredMethod("authenticate", JsonObject.class);
+		method.setAccessible(true);
+		return (AuthenticatedPrincipal) method.invoke(api, params);
+	}
+
+	private static void invokeAuthorizeMutation(DischargeJsonApi api, JsonObject params) throws Exception {
+		Method method = DischargeJsonApi.class.getDeclaredMethod("authorizeMutation", JsonObject.class);
+		method.setAccessible(true);
+		method.invoke(api, params);
+	}
+
+	private static final class Authentication implements PlatformAuthenticationService {
+		private final Set<PlatformRole> roles;
+
+		private Authentication(Set<PlatformRole> roles) {
+			this.roles = roles;
+		}
+
+		@Override
+		public Optional<Login> authenticate(String username, char[] password) {
+			return Optional.empty();
+		}
+
+		@Override
+		public boolean isAvailable() {
+			return true;
+		}
+
+		@Override
+		public Optional<AuthenticatedPrincipal> authenticateToken(String token) {
+			return this.roles == null ? Optional.empty()
+					: Optional.of(new AuthenticatedPrincipal(UUID.randomUUID(), "operator", this.roles));
+		}
+
+		@Override
+		public boolean logout(String token) {
+			return false;
+		}
+
+		@Override
+		public boolean changePassword(AuthenticatedPrincipal principal, char[] oldPassword, char[] newPassword) {
+			return false;
+		}
+	}
+}

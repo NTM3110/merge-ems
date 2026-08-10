@@ -8,7 +8,9 @@ Export-Package: io.openems.edge.bms.platform.auth
 Private-Package: \
 	io.openems.edge.bms.platform.persistence,\
 	io.openems.edge.bms.platform.discharge,\
-	io.openems.edge.bms.platform.strings
+	io.openems.edge.bms.platform.strings,\
+	io.openems.edge.bms.platform.site,\
+	io.openems.edge.bms.platform.email
 
 -buildpath: \
 	${buildpath},\

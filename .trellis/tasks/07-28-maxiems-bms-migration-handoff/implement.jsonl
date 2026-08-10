@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"BMS snapshot freshness, per-channel retention, and stale N/A behavior are backend contracts used by the calculator and API reader."}
+{"file":".trellis/tasks/07-28-maxiems-bms-migration-handoff/research/investigation.md","reason":"Repository-specific BMS migration findings and verification constraints."}
+{"file": ".trellis/tasks/07-28-maxiems-bms-migration-handoff/research/kiosk-keyboard-deployment.md", "reason": "Keyboard process ownership, privilege boundary, and target verification."}
+{"file": ".trellis/tasks/07-28-maxiems-bms-migration-handoff/research/platform-readiness-and-kiosk-startup.md", "reason": "Platform readiness and pending static kiosk startup design."}

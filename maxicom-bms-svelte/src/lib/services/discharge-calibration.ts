@@ -4,6 +4,7 @@ import { openemsRpc } from "$lib/services/openems-rpc";
 export type DischargeEventStatus = "PENDING" | "RUNNING" | "STOPPED" | "SUCCESS" | "FAILED" | "CHARGE_DETECTED";
 export type DischargeEventType = "BASELINE_CALIBRATION" | "SOH_CHECK";
 export type DischargeCurrentDirection = "NEGATIVE" | "POSITIVE";
+export type DischargeCurrentProvenance = "EVENT_DIRECTION" | "LEGACY_UNKNOWN";
 export type BaselineCapacitySource = "MEASURED_AH" | "BASELINE_EVENT" | "NOMINAL_CAPACITY";
 
 export interface DischargeEvent {
@@ -12,6 +13,10 @@ export interface DischargeEvent {
   eventType: DischargeEventType;
   baselineEventId: number | null;
   current: number | null;
+  rawCurrentA?: number | null;
+  domainCurrentA?: number | null;
+  currentDirection?: DischargeCurrentDirection | null;
+  currentProvenance?: DischargeCurrentProvenance;
   usedAh: number | null;
   baselineUsedAh: number | null;
   baselineReferenceAh: number | null;
@@ -24,6 +29,7 @@ export interface DischargeEvent {
   activeBaseline: boolean;
   automaticMode: boolean;
   automaticStartCurrentA: number | null;
+  automaticStopCurrentA?: number | null;
   sampleIntervalSeconds: number;
   timeScaleFactor: number;
   status: DischargeEventStatus;
@@ -54,6 +60,11 @@ export interface DischargeSample {
   sampleTime: string;
   avgVoltageV: number | null;
   currentA: number | null;
+  rawCurrentA?: number | null;
+  domainCurrentA?: number | null;
+  currentDirection?: DischargeCurrentDirection | null;
+  currentProvenance?: DischargeCurrentProvenance;
+  sampleValid?: boolean | null;
   deltaSeconds: number | null;
   usedAh: number | null;
   temperatureC: number | null;
@@ -104,13 +115,13 @@ export function saveDischargeCalibrationConfig(
 ): Promise<DischargeCalibrationConfig> {
   return rpc<DischargeCalibrationConfig>("bms.tools.discharge.saveConfig", {
     dischargeCurrentDirection,
-    automaticMode: String(automaticMode),
-    automaticStartCurrentA: String(automaticStartCurrentA),
-    automaticStopCurrentA: String(automaticStopCurrentA),
-    sampleIntervalSeconds: String(sampleIntervalSeconds),
-    timeScaleFactor: String(timeScaleFactor),
-    invalidSampleLimit: String(invalidSampleLimit),
-    risingVoltageSampleLimit: String(risingVoltageSampleLimit),
+    automaticMode,
+    automaticStartCurrentA,
+    automaticStopCurrentA,
+    sampleIntervalSeconds,
+    timeScaleFactor,
+    invalidSampleLimit,
+    risingVoltageSampleLimit,
   });
 }
 

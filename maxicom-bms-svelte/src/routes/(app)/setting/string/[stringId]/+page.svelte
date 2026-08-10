@@ -640,6 +640,7 @@
                                 <tr>
                                     <th>String Vol (V)</th>
                                     <th>Curr (A)</th>
+                                    <th>AMBIENT TEMP (°C)</th>
                                     <th>String SoC (%)</th>
                                     <th>String SoH (%)</th>
                                     <th>Max Vol ID</th>
@@ -663,6 +664,7 @@
                                 <tr>
                                     <td>{summary.totalVoltage?.toFixed(3) ?? "N/A"}</td>
                                     <td>{summary.stringCurrent?.toFixed(3) ?? "N/A"}</td>
+                                    <td>{summary.ambientTemperature?.toFixed(1) ?? "N/A"}</td>
                                     <td>{summary.stringSoC?.toFixed(3) ?? "N/A"}</td>
                                     <td>{summary.stringSoH?.toFixed(3) ?? "N/A"}</td>
                                     <td>{summary.maxVolId ?? "N/A"}</td>

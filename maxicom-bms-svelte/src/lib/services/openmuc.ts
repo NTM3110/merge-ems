@@ -19,6 +19,7 @@ export interface StringSummaryData {
     rstUpdateTime: number | null;
     totalVoltage: number | null;
     stringCurrent: number | null;
+    ambientTemperature: number | null;
     avgVoltage: number | null;
     avgTemp: number | null;
     avgRst: number | null;
@@ -130,6 +131,7 @@ function summary(detail: OpenemsDetail): StringSummaryData {
         rstUpdateTime: snapshotTimestamp ?? Date.now(),
         totalVoltage: nullableNumber(data.stringVoltage),
         stringCurrent: nullableNumber(data.stringCurrent),
+        ambientTemperature: nullableNumber(data.ambientTemperature),
         avgVoltage: nullableNumber(data.avgVoltage),
         avgTemp: nullableNumber(data.avgTemperature),
         avgRst: nullableNumber(data.avgResistance),
@@ -162,7 +164,7 @@ function summary(detail: OpenemsDetail): StringSummaryData {
     if (!result.snapshotStale) return result;
     return {
         ...result,
-        totalVoltage: null, stringCurrent: null, avgVoltage: null, avgTemp: null, avgRst: null,
+        totalVoltage: null, stringCurrent: null, ambientTemperature: null, avgVoltage: null, avgTemp: null, avgRst: null,
         maxVolId: null, minVolId: null, maxRstId: null, minRstId: null, maxTempId: null, minTempId: null,
         maxVoltageValue: null, minVoltageValue: null, maxRstValue: null, minRstValue: null,
         maxTempValue: null, minTempValue: null, stringSoC: null, stringSoH: null
@@ -252,7 +254,7 @@ export function getDashboardStatus(): Observable<DashboardItem[]> {
 function emptySummary(): StringSummaryData {
     return {
         stringName: null, cellQty: null, updateTime: null, rstUpdateTime: null,
-        totalVoltage: null, stringCurrent: null, avgVoltage: null, avgTemp: null, avgRst: null,
+        totalVoltage: null, stringCurrent: null, ambientTemperature: null, avgVoltage: null, avgTemp: null, avgRst: null,
         maxVolId: null, minVolId: null, maxRstId: null, minRstId: null, maxTempId: null, minTempId: null,
         maxVoltageValue: null, minVoltageValue: null, maxRstValue: null, minRstValue: null,
         maxTempValue: null, minTempValue: null, stringSoC: null, stringSoH: null,

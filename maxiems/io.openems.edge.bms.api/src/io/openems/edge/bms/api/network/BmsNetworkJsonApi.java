@@ -11,6 +11,7 @@ import io.openems.edge.bms.core.network.BmsNetworkModels.NetworkPort;
 import io.openems.edge.bms.core.network.BmsNetworkModels.NetworkUpdate;
 import io.openems.edge.bms.core.network.BmsNetworkService;
 import io.openems.edge.bms.platform.auth.PlatformAuthenticationService;
+import io.openems.edge.bms.platform.auth.PlatformRole;
 import io.openems.edge.common.jsonapi.JsonApi;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
@@ -29,7 +30,7 @@ public class BmsNetworkJsonApi implements JsonApi {
 	@Override
 	public void buildJsonApiRoutes(JsonApiBuilder builder) {
 		builder.handleRequest(LIST, call -> {
-			this.authorize(call.getRequest().getParams());
+			this.authorize(call.getRequest().getParams(), false);
 			var ports = new JsonArray();
 			for (var port : this.network.list()) ports.add(json(port));
 			var response = new JsonObject();
@@ -38,16 +39,18 @@ public class BmsNetworkJsonApi implements JsonApi {
 		});
 		builder.handleRequest(UPDATE, call -> {
 			var params = call.getRequest().getParams();
-			this.authorize(params);
+			this.authorize(params, true);
 			var port = this.network.update(required(params, "id"), new NetworkUpdate(required(params, "mode"),
 					optional(params, "ipAddress"), optional(params, "subnetMask"), optional(params, "gateway"), optional(params, "dns")));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), json(port));
 		});
 	}
 
-	private void authorize(JsonObject params) {
-		if (this.authentication.authenticateToken(required(params, "token")).isEmpty()) {
-			throw new SecurityException("BMS session is invalid or expired");
+	private void authorize(JsonObject params, boolean requireAdmin) {
+		var principal = this.authentication.authenticateToken(required(params, "token"))
+				.orElseThrow(() -> new SecurityException("BMS session is invalid or expired"));
+		if (requireAdmin && !principal.hasRole(PlatformRole.PLATFORM_ADMIN)) {
+			throw new SecurityException("Administrator permission is required");
 		}
 	}
 
@@ -56,6 +59,10 @@ public class BmsNetworkJsonApi implements JsonApi {
 		json.addProperty("id", port.id());
 		json.addProperty("name", port.name());
 		json.addProperty("interfaceName", port.interfaceName());
+		json.addProperty("available", port.available());
+		json.addProperty("connected", port.connected());
+		json.addProperty("status", port.status());
+		addNullable(json, "error", port.error());
 		addNullable(json, "ipAddress", port.ipAddress());
 		addNullable(json, "subnetMask", port.subnetMask());
 		addNullable(json, "gateway", port.gateway());

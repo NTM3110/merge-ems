@@ -8,12 +8,14 @@
     let configs: NetworkConfig[] = [];
     let isLoading = true;
     let savingId: string | null = null;
+    let loadError: string | null = null;
 
     onMount(async () => {
         try {
             configs = await getNetworkConfigs();
         } catch (err) {
             console.error("Failed to load network configs:", err);
+            loadError = err instanceof Error ? err.message : "Failed to load network configuration.";
         } finally {
             isLoading = false;
         }
@@ -29,8 +31,10 @@
             await saveNetworkConfig(config);
             try {
                 configs = await getNetworkConfigs();
+                loadError = null;
             } catch (err) {
                 console.error("Failed to load network configs:", err);
+                loadError = err instanceof Error ? err.message : "Failed to reload network configuration.";
             } finally {
                 isLoading = false;
             }
@@ -50,6 +54,8 @@
         <div class="text-center py-5">
             <div class="spinner-border text-primary" role="status"></div>
         </div>
+    {:else if loadError}
+        <div class="alert alert-danger" role="alert">{loadError}</div>
     {:else if configs.length === 0}
         <div class="alert alert-info">
             No network interfaces found.
@@ -60,13 +66,28 @@
                 <div class="col-md-6 mb-4">
                     <div class="card h-100">
                         <div class="card-header bg-primary text-white">
-                            <h5 class="mb-0">{config.name}</h5>
+                            <div class="d-flex justify-content-between align-items-center">
+                                <h5 class="mb-0">{config.name}</h5>
+                                <span class="badge bg-{config.connected ? 'success' : config.available === false ? 'danger' : 'secondary'}">
+                                    {config.connected ? "Connected" : config.available === false ? "Unavailable" : "Disconnected"}
+                                </span>
+                            </div>
                             {#if config.interfaceName}
                                 <small>{config.interfaceName}</small>
                             {/if}
                         </div>
 
                         <div class="card-body">
+                            {#if config.available === false}
+                                <div class="alert alert-warning" role="alert">
+                                    {config.error ?? `Interface ${config.interfaceName ?? config.id} is unavailable.`}
+                                </div>
+                            {:else}
+                                <p class="text-muted small mb-3">{config.status}</p>
+                                {#if config.error}
+                                    <div class="alert alert-warning" role="alert">{config.error}</div>
+                                {/if}
+                            {/if}
                             <!-- DHCP toggle -->
                             <div class="form-check form-switch mb-3">
                                 <input
@@ -74,6 +95,7 @@
                                     class="form-check-input"
                                     type="checkbox"
                                     checked={isDhcp(config)}
+                                    disabled={config.available === false}
                                     on:change={(e) =>
                                         config.mode = e.currentTarget.checked ? "dhcp" : "static"
                                     }
@@ -92,7 +114,7 @@
                                         id="ip-address-{config.id}"
                                         class="form-control"
                                         bind:value={config.ipAddress}
-                                        disabled={isDhcp(config)}
+                                        disabled={config.available === false || isDhcp(config)}
                                         placeholder="192.168.1.10"
                                         use:kbd
                                     />
@@ -103,7 +125,7 @@
                                         id="subnet-mask-{config.id}"
                                         class="form-control"
                                         bind:value={config.subnetMask}
-                                        disabled={isDhcp(config)}
+                                        disabled={config.available === false || isDhcp(config)}
                                         placeholder="255.255.255.0"
                                         use:kbd
                                     />
@@ -117,7 +139,7 @@
                                     id="gateway-{config.id}"
                                     class="form-control"
                                     bind:value={config.gateway}
-                                    disabled={isDhcp(config)}
+                                    disabled={config.available === false || isDhcp(config)}
                                     placeholder="192.168.1.1"
                                     use:kbd
                                 />
@@ -130,7 +152,7 @@
                                     id="dns-{config.id}"
                                     class="form-control"
                                     bind:value={config.dns}
-                                    disabled={isDhcp(config)}
+                                    disabled={config.available === false || isDhcp(config)}
                                     placeholder="8.8.8.8,1.1.1.1"
                                     use:kbd
                                 />
@@ -143,7 +165,7 @@
                         <div class="card-footer text-end">
                             <button
                                 class="btn btn-primary"
-                                disabled={savingId === config.id}
+                                disabled={savingId === config.id || config.available === false}
                                 on:click={() => save(config)}
                             >
                                 {#if savingId === config.id}

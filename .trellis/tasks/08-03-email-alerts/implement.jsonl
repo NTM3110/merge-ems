@@ -1,0 +1,3 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Platform readiness, deployment secret, authentication, and BMS data contracts constrain the server-side email feature."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Typed UI configuration and build requirements apply to the administrator settings page."}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Alert evaluation must not duplicate frontend-only threshold logic without a shared server-side contract."}

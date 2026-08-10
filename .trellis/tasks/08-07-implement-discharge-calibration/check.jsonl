@@ -1,0 +1,5 @@
+{"file":".trellis/tasks/08-07-implement-discharge-calibration/prd.md","reason":"Review goal, requirements, and acceptance criteria before code changes."}
+{"file":".trellis/tasks/08-07-implement-discharge-calibration/design.md","reason":"Review domain contract, validation plan, and auth boundaries before implementation."}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Review error propagation, state transitions, and actionable operator messaging."}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Review coding quality expectations and logging conventions."}
+{"file":".trellis/spec/backend/bms-string-readiness.md","reason":"Keep readiness/visibility signals aligned with current sign and lifecycle fixes."}

@@ -4,6 +4,7 @@
     import { onMount } from "svelte";
     import Logo from "$lib/components/Logo.svelte";
     import { kbd } from "$lib/actions/kbd";
+    import { platformReadiness } from "$lib/services/readiness";
 
     let username = $state("");
     let password = $state("");
@@ -12,6 +13,7 @@
     let errorMessage = $state("");
 
     const isFormValid = $derived(username.trim() !== "" && password.trim() !== "");
+    const isReady = $derived($platformReadiness === "ready");
 
     onMount(() => {
         if ($isLoggedIn) {
@@ -21,7 +23,7 @@
 
     async function handleSubmit(e: Event) {
         e.preventDefault();
-        if (!isFormValid) return;
+        if (!isReady || !isFormValid) return;
 
         isLoading = true;
         errorMessage = "";
@@ -48,6 +50,13 @@
         </div>
         
         <div class="card-content">
+            {#if !isReady}
+                <div class="readiness-warning" role="status" aria-live="polite">
+                    {$platformReadiness === "checking"
+                        ? "Checking MaxiEMS availability…"
+                        : "MaxiEMS is unavailable. Login will be enabled automatically when it is ready."}
+                </div>
+            {/if}
             <form onsubmit={handleSubmit}>
                 <div class="form-field">
                     <label for="username">Username</label>
@@ -59,6 +68,7 @@
                             autocomplete="username"
                             placeholder="Enter username"
                             use:kbd
+                            disabled={!isReady || isLoading}
                         />
                         <i class="bi bi-person input-icon"></i>
                     </div>
@@ -74,10 +84,13 @@
                             autocomplete="current-password"
                             placeholder="Enter password"
                             use:kbd
+                            disabled={!isReady || isLoading}
                         />
                         <button
                             type="button"
                             class="visibility-toggle"
+                            disabled={!isReady || isLoading}
+                            aria-label={isPasswordHidden ? "Show password" : "Hide password"}
                             onclick={() => (isPasswordHidden = !isPasswordHidden)}
                         >
                             <i class="bi bi-eye{isPasswordHidden ? '-slash' : ''}"></i>
@@ -94,7 +107,7 @@
                 <button
                     type="submit"
                     class="login-button"
-                    disabled={!isFormValid || isLoading}
+                    disabled={!isReady || !isFormValid || isLoading}
                 >
                     {isLoading ? "Logging in..." : "Login"}
                 </button>
@@ -207,6 +220,17 @@
         padding: 12px;
         background-color: #ffebee;
         color: #c62828;
+        border-radius: 8px;
+        font-size: 0.875rem;
+        text-align: center;
+    }
+
+    .readiness-warning {
+        margin-bottom: 20px;
+        padding: 12px;
+        background-color: #fff3cd;
+        color: #664d03;
+        border: 1px solid #ffecb5;
         border-radius: 8px;
         font-size: 0.875rem;
         text-align: center;

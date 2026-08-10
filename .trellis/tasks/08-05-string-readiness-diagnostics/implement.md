@@ -21,6 +21,13 @@
    reconciliation, rollback, and verified full-delete behavior.
 10. Pass retained component IDs into readiness and rebase the snapshot barrier
     safely when a retained calculator's modified callback resets its sequence.
+11. Require both repeated missing-component observations and a monotonic
+    five-minute activation grace before `OsgiValidateWorker` rewrites a
+    configuration; reset candidate state when the component appears.
+12. For every current-polarity, operating-mode, `Float/Boost`, or float-current
+    baseline edit, update
+    `research/phat-hien-che-do-nap-va-baseline.md` in the same change and verify
+    implementation, tests, and the decision log remain synchronized.
 
 ## Validation
 

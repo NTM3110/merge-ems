@@ -23,6 +23,8 @@
 - The first all-components-available observation establishes a calculator sequence barrier. `complete` becomes true only for a later snapshot from that ready component set whose `capturedAt` is not before the trace and whose `configuredCellCount` equals `expectedCellCount`. If availability or component identity changes before acceptance, establish a new barrier.
 - If a retained calculator's `@Modified` reset causes its matching snapshot sequence to regress, rebase the barrier on the first observed post-reset snapshot and require one additional matching publication. Do not wait for the old sequence and do not accept the rebasing snapshot immediately.
 - `completeReadAt` remains independent: it is set only after every expected TA and TC produced successful post-operation reads. A trace may expose a warning-bearing partial snapshot and become `complete` while `completeReadAt` is still null.
+- `OsgiValidateWorker` restart eligibility is based on both repeated observations and monotonic elapsed time. ConfigAdmin-triggered scans must not bypass the five-minute initial activation grace; this prevents bulk factory creation and validator-generated updates from forming a restart feedback loop.
+- A restart candidate that becomes available is removed immediately. If it later disappears again, its observation count and activation grace start over.
 - While a trace exists and is incomplete, `BmsStringDataReader` returns no live aggregate or cell values. A snapshot whose `configuredCellCount` differs from the current definition is also unavailable even when its age is fresh.
 - Keep traces in memory only and bound retention to 32 string entries. Do not expose credentials or serial payloads.
 
@@ -42,6 +44,8 @@
 | Matching snapshot already exists when all replacement objects first resolve | establish the sequence barrier and wait for a later generation |
 | All replacement objects resolve but TA reads are partial or absent | accept only a subsequent matching post-operation snapshot; preserve TA pending/failed diagnostics and snapshot cell warnings |
 | Component disappears or its object identity changes before snapshot acceptance | reset the sequence barrier and wait for the ready replacement set plus a later generation |
+| ConfigAdmin events trigger repeated validator scans during bulk activation | do not restart before both the observation threshold and five-minute monotonic grace are satisfied |
+| Restart candidate becomes available, then disappears again | discard the old candidate state and begin a new grace period |
 
 ### 5. Good/Base/Bad Cases
 - Good: all replacement TA, TC, and calculator objects resolve, then a later matching calculator snapshot produces `complete: true`; healthy and unavailable cells retain their snapshot values and warnings.
@@ -58,6 +62,8 @@
 - Resize test: assert old component identities and pre-operation channel timestamps cannot satisfy a 110-to-10 update.
 - Differential-update test: assert explicitly retained objects can satisfy component availability, while added/replaced objects still reject old identities.
 - Sequence-reset test: assert a retained modified calculator can complete after sequence reset without exposing the rebasing snapshot.
+- Validator test: assert rapid ConfigAdmin-triggered observations cannot make a missing component restart-eligible before the five-minute grace.
+- Validator reset test: assert a candidate that disappears loses its prior observations and elapsed grace.
 - Shape test: assert a 110-cell snapshot against a 10-cell definition exposes no aggregate or cell live values.
 - Pending-operation test: assert even a matching 10-cell snapshot remains hidden until readiness completes.
 - API test: assert authentication is required and missing traces serialize as JSON `null`.
@@ -87,5 +93,23 @@ if (snapshot != null && snapshot.configuredCellCount() == trace.definition.cellQ
 if (successful.size() == trace.definition.cellQty()
         && "SUCCESS".equals(trace.tcState)) {
     trace.completeReadAt = now;
+}
+```
+
+#### Wrong
+```java
+if (++missingObservations >= 3) {
+    configuration.update(configuration.getProperties());
+}
+```
+
+ConfigAdmin events can trigger three observations in the same second and make
+the validator rewrite components that are still normally activating.
+
+#### Correct
+```java
+if (missingObservations >= 3
+        && nowNanos - firstObservedAtNanos >= INITIAL_ACTIVATION_GRACE_NANOS) {
+    configuration.update(configuration.getProperties());
 }
 ```
