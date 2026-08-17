@@ -1,0 +1,136 @@
+package io.openems.edge.bms.platform.calibration;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+import com.google.gson.JsonElement;
+
+import io.openems.edge.bms.platform.auth.AuthenticatedPrincipal;
+
+/** Typed persistence and future JSON-facade contracts for calibration events. */
+public final class CalibrationEventModels {
+
+	private CalibrationEventModels() {
+	}
+
+	public enum EventStatus {
+		DRAFT, ACTIVE, BLOCKED, REVALIDATION_REQUIRED, COMPLETED, ABORTED, CANCELLED
+	}
+
+	public enum StageState {
+		NOT_STARTED, READY, ACTIVE, BLOCKED, REVALIDATION_REQUIRED, COMPLETED, SKIPPED, FAILED
+	}
+
+	public enum ActionCode {
+		COMPLETE_STAGE, COMPLETE_WITH_GAPS, REVALIDATE_STAGE, SKIP_STAGE, FAIL_STAGE, ABORT_EVENT
+	}
+
+	public enum ActionIntent {
+		PRIMARY, WARNING, DANGER
+	}
+
+	public record AllowedAction(ActionCode code, String label, ActionIntent intent, boolean enabled,
+			String disabledReason, boolean requiresReason, boolean requiresAcknowledgement,
+			List<String> acknowledgementItems) {
+		public AllowedAction {
+			acknowledgementItems = List.copyOf(acknowledgementItems);
+		}
+	}
+
+	public record EventSummary(long id, UUID stringId, CalibrationEventType eventType, EventStatus status,
+			Long currentStageId, long eventVersion, long measurementRevision, UUID createdBy, String createdByName,
+			Instant createdAt, Instant closedAt, Instant baselineApprovedAt, UUID baselineApprovedBy,
+			String baselineApprovedByName) {
+	}
+
+	public record Stage(long id, long calibrationEventId, int order, CalibrationStageType type, StageState state,
+			JsonElement properties, String result, String blockerCode, JsonElement blockerDetail, Instant startedAt,
+			Instant completedAt, UUID completedBy, String acceptedAction, String acceptedReason,
+			String acceptedActor, Instant acceptedAt, List<String> acknowledgedGaps) {
+	}
+
+	public record EventDetail(EventSummary event, CalibrationEventConfiguration configuration,
+			Long referenceCalibrationEventId, List<String> blockers,
+			List<String> missingEvidence, List<Stage> stages, List<AllowedAction> allowedActions) {
+		public EventDetail {
+			blockers = List.copyOf(blockers);
+			missingEvidence = List.copyOf(missingEvidence);
+			stages = List.copyOf(stages);
+			allowedActions = List.copyOf(allowedActions);
+		}
+	}
+
+	public record CreateCommand(UUID stringId, CalibrationEventConfiguration configuration,
+			Long referenceCalibrationEventId, AuthenticatedPrincipal actor) {
+	}
+
+	public record ExecuteActionCommand(long calibrationEventId, long calibrationStageId, ActionCode actionCode,
+			long expectedEventVersion, String reason, List<String> acknowledgedEvidence) {
+		public ExecuteActionCommand {
+			acknowledgedEvidence = acknowledgedEvidence == null ? List.of() : List.copyOf(acknowledgedEvidence);
+		}
+	}
+
+	public record RedoStageCommand(long calibrationEventId, long calibrationStageId, long expectedEventVersion,
+			String reason) {
+	}
+
+	public record ManualEvidenceCommand(long calibrationEventId, long calibrationStageId, long expectedEventVersion,
+			String evidenceType, String status, Double numericValue, String textValue, String unit,
+			String instrumentId, Double instrumentResolution, Double instrumentAccuracy,
+			String calibrationReference, String note, String externalReference) {
+	}
+
+	/** Append-only audit and report projections loaded with event detail. */
+	public record EventHistory(List<Transition> transitions, List<ManualEvidence> evidence, Report report) {
+		public EventHistory {
+			transitions = List.copyOf(transitions);
+			evidence = List.copyOf(evidence);
+		}
+	}
+
+	public record Transition(long id, long calibrationEventId, long calibrationStageId, String fromState,
+			String toState, String action, String reason, UUID actorId, String actorName, JsonElement evidence,
+			long resultingEventVersion, int transitionOrder, Instant occurredAt) {
+	}
+
+	public record ManualEvidence(long id, long calibrationEventId, long calibrationStageId, String evidenceType,
+			String status, Double numericValue, String textValue, String unit, String instrumentId,
+			Double instrumentResolution, Double instrumentAccuracy, String calibrationReference, UUID actorId,
+			String actorName, String note, String externalReference, Instant recordedAt) {
+	}
+
+	public record Report(int reportSchemaVersion, JsonElement data, Instant generatedAt, UUID generatedBy,
+			String contentHash) {
+	}
+
+	public record Sample(long id, long calibrationEventId, long calibrationStageId, UUID snapshotGeneration,
+			long snapshotSequence, Instant measurementTime, String persistenceReason, String quality,
+			String blockerReason, Double rawCurrentA, Double domainCurrentA, String currentDirection,
+			Long mappingVersion, Instant currentMeasuredAt, String currentQuality, Double stringVoltageV,
+			Double midpointVoltageV, Double averageVoltageV, Double ambientTemperatureC, Double averageCellTemperatureC,
+			Double deltaSeconds, Double deltaAh, Double rawUsedAh, Double representativeDischargeTemperatureC,
+			Double temperatureFactorKc,
+			Double correctedUsedAh, Double socPct, String socMethod, Double dodPct, Double floatTargetVoltageV,
+			Double boostTargetVoltageV, Instant createdAt, List<CellSample> cells) {
+		public Sample {
+			cells = List.copyOf(cells);
+		}
+	}
+
+	public record CellSample(int cellIndex, Double voltageV, Double temperatureC, Integer resistanceUohm,
+			Double socPct, String socMethod, Double sohPct, String sohMethod, String quality,
+			String availabilityWarning) {
+	}
+
+	public record WorkerEvent(long eventId, long stageId, UUID stringId, String stringKey,
+			CalibrationEventConfiguration configuration, CalibrationStageType stageType, StageState stageState,
+			JsonElement checkpoint, Long previousMonthlyEventId, Double previousMonthlyFloatCurrentA,
+			Long previousMonthlyMeasuredAt) {
+	}
+
+	public record SampleWrite(CalibrationMeasurement measurement, CalibrationStageEvaluation<?> evaluation,
+			String quality, String blockerReason, long evaluatedAtMillis) {
+	}
+}

@@ -1,0 +1,64 @@
+package io.openems.edge.bms.platform.calibration;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+
+import org.junit.Test;
+
+import io.openems.edge.bms.core.calculation.CapacityTemperatureFactor;
+import io.openems.edge.bms.platform.calibration.CalibrationCalculations.FloatCurrentResult;
+import io.openems.edge.bms.platform.calibration.CalibrationEventConfiguration.DischargeEndpointMode;
+import io.openems.edge.bms.platform.calibration.CalibrationEventConfiguration.DischargeMethod;
+import io.openems.edge.bms.platform.discharge.DischargeCurrentDirection;
+
+public class CalibrationConfigurationAndCalculationTest {
+
+	@Test
+	public void validatesPartialTargetAndRequiredVoltageFloorPolicy() {
+		assertThrows(IllegalArgumentException.class,
+				() -> new CalibrationEventConfiguration(CalibrationEventType.PERIODIC_DISCHARGE, "str1", 3, 100, 100,
+						90.0, 1.85, 2.30, 2.45, DischargeCurrentDirection.POSITIVE, 1, -3.3, -5.0, 0.2,
+						300, 60, DischargeMethod.PERIODIC, DischargeEndpointMode.PARTIAL_DOD, 34.9, 0.1, 0.2,
+						0.3, "floor-v1"));
+		assertThrows(IllegalArgumentException.class,
+				() -> new CalibrationEventConfiguration(CalibrationEventType.PERIODIC_DISCHARGE, "str1", 3, 100, 100,
+						90.0, 1.85, 2.30, 2.45, DischargeCurrentDirection.POSITIVE, 1, -3.3, -5.0, 0.2,
+						300, 60, DischargeMethod.PERIODIC, DischargeEndpointMode.PARTIAL_DOD, 50.0, 0.1, 0.2,
+						0.3, ""));
+		assertThrows(IllegalArgumentException.class,
+				() -> new CalibrationEventConfiguration(CalibrationEventType.PERIODIC_DISCHARGE, "str1", 3, 100, 100,
+						90.0, 1.85, 2.30, 2.45, DischargeCurrentDirection.POSITIVE, 1, -3.3, -5.0, 0.2,
+						300, 60, DischargeMethod.C10, DischargeEndpointMode.FULL_CUTOFF, null, 0.1, 0.2,
+						0.3, "floor-v1"));
+	}
+
+	@Test
+	public void evaluatesStrictFloatBoundariesFromActualCurrent() {
+		assertEquals(FloatCurrentResult.PASS,
+				CalibrationCalculations.evaluateFloatCurrent(0.099, 0.100, 0.300));
+		assertEquals(FloatCurrentResult.FAIL,
+				CalibrationCalculations.evaluateFloatCurrent(0.100, 0.100, 0.300));
+		assertEquals(FloatCurrentResult.FAIL,
+				CalibrationCalculations.evaluateFloatCurrent(0.101, 0.100, 0.300));
+		assertEquals(FloatCurrentResult.PASS,
+				CalibrationCalculations.evaluateFloatCurrent(0.199, 0.200, 0.300));
+		assertEquals(FloatCurrentResult.FAIL,
+				CalibrationCalculations.evaluateFloatCurrent(0.200, 0.200, 0.300));
+		assertEquals(FloatCurrentResult.OUT_OF_RANGE,
+				CalibrationCalculations.evaluateFloatCurrent(0.301, 0.200, 0.300));
+		assertEquals(FloatCurrentResult.PASS,
+				CalibrationCalculations.evaluateFloatCurrent(0.000, 0.100, 0.300));
+	}
+
+	@Test
+	public void calculatesTemperatureTargetsAndDoesNotExtrapolateKc() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var targets = CalibrationCalculations.temperatureTargets(configuration, 30.0);
+		assertEquals(2.2835, targets.floatCellVoltageV(), 0.000001);
+		assertEquals(2.425, targets.boostCellVoltageV(), 0.000001);
+		assertEquals(1.000, CapacityTemperatureFactor.factor(25.0), 0.000001);
+		assertNull(CapacityTemperatureFactor.factor(4.99));
+		assertNull(CapacityTemperatureFactor.factor(45.01));
+	}
+}

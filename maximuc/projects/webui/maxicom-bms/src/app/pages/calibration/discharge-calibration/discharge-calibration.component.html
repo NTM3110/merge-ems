@@ -1,0 +1,196 @@
+<div class="calibration-page">
+  <div class="page-header">
+    <div>
+      <h1>Discharge Calibration</h1>
+    </div>
+    <button mat-stroked-button color="primary" (click)="refresh()">
+      <mat-icon>refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+
+  <mat-card>
+    <mat-card-header>
+      <mat-card-title>Discharge Config</mat-card-title>
+    </mat-card-header>
+    <mat-card-content class="controls">
+      <mat-form-field appearance="outline">
+        <mat-label>Current direction</mat-label>
+        <mat-select [(ngModel)]="config.dischargeCurrentDirection">
+          <mat-option value="NEGATIVE">Negative current discharges</mat-option>
+          <mat-option value="POSITIVE">Positive current discharges</mat-option>
+        </mat-select>
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Auto start current (A)</mat-label>
+        <input matInput type="number" min="0" step="0.1" [(ngModel)]="config.automaticStartCurrentA" />
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Auto stop current (A)</mat-label>
+        <input matInput type="number" min="0" step="0.1" [(ngModel)]="config.automaticStopCurrentA" />
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Sample interval (s)</mat-label>
+        <input matInput type="number" min="1" step="1" [(ngModel)]="config.sampleIntervalSeconds" />
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Time scale factor</mat-label>
+        <input matInput type="number" min="0.000001" step="1" [(ngModel)]="config.timeScaleFactor" />
+      </mat-form-field>
+
+      <button mat-stroked-button color="primary" (click)="saveConfig()">
+        <mat-icon>save</mat-icon>
+        Save Config
+      </button>
+    </mat-card-content>
+  </mat-card>
+
+  <mat-card>
+    <mat-card-content class="controls">
+      <mat-form-field appearance="outline">
+        <mat-label>String</mat-label>
+        <mat-select [(ngModel)]="selectedStringId" (selectionChange)="onStringChange()">
+          <mat-option *ngFor="let string of strings" [value]="string.id">
+            str{{ string.stringIndex }} - {{ string.stringName }}
+          </mat-option>
+        </mat-select>
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Start time</mat-label>
+        <input matInput type="datetime-local" [(ngModel)]="startTime" />
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Discharge current (A)</mat-label>
+        <input matInput type="number" [(ngModel)]="dischargeCurrent" />
+      </mat-form-field>
+
+      <mat-checkbox [(ngModel)]="automaticMode">Automatic start/stop</mat-checkbox>
+
+      <button mat-raised-button color="primary" (click)="startEvent()" [disabled]="!selectedStrName">
+        <mat-icon>play_arrow</mat-icon>
+        Create Event
+      </button>
+    </mat-card-content>
+  </mat-card>
+
+  <mat-card>
+    <mat-card-header>
+      <mat-card-title>Discharge Events</mat-card-title>
+    </mat-card-header>
+    <mat-card-content class="table-wrap">
+      <table mat-table [dataSource]="filteredEvents">
+        <ng-container matColumnDef="status">
+          <th mat-header-cell *matHeaderCellDef>Status</th>
+          <td mat-cell *matCellDef="let event">{{ event.status }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="type">
+          <th mat-header-cell *matHeaderCellDef>Type</th>
+          <td mat-cell *matCellDef="let event">{{ event.eventType }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="startTime">
+          <th mat-header-cell *matHeaderCellDef>Start</th>
+          <td mat-cell *matCellDef="let event">{{ formatDate(event.startTime) }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="endTime">
+          <th mat-header-cell *matHeaderCellDef>End</th>
+          <td mat-cell *matCellDef="let event">{{ formatDate(event.endTime) }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="usedAh">
+          <th mat-header-cell *matHeaderCellDef>Used Ah</th>
+          <td mat-cell *matCellDef="let event">{{ event.usedAh | number:'1.2-2' }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="soh">
+          <th mat-header-cell *matHeaderCellDef>SoH (%)</th>
+          <td mat-cell *matCellDef="let event">{{ event.computedSoh | number:'1.1-1' }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="actions">
+          <th mat-header-cell *matHeaderCellDef>Actions</th>
+          <td mat-cell *matCellDef="let event">
+            <button mat-icon-button (click)="selectEvent(event)" title="View samples">
+              <mat-icon>timeline</mat-icon>
+            </button>
+            <button mat-icon-button color="warn" *ngIf="canStop(event)" (click)="stopEvent(event)" title="Stop">
+              <mat-icon>stop_circle</mat-icon>
+            </button>
+          </td>
+        </ng-container>
+
+        <tr mat-header-row *matHeaderRowDef="eventColumns"></tr>
+        <tr mat-row *matRowDef="let row; columns: eventColumns;" [class.selected]="row.id === selectedEvent?.id"></tr>
+      </table>
+    </mat-card-content>
+  </mat-card>
+
+  <div class="chart-grid">
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Raw Samples</mat-card-title>
+      </mat-card-header>
+      <mat-card-content class="chart-box">
+        <canvas baseChart [data]="sampleChartData" [options]="chartOptions" type="line"></canvas>
+      </mat-card-content>
+    </mat-card>
+
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Active SoC-Voltage Curve</mat-card-title>
+      </mat-card-header>
+      <mat-card-content class="chart-box">
+        <canvas baseChart [data]="curveChartData" [options]="chartOptions" type="line"></canvas>
+      </mat-card-content>
+    </mat-card>
+  </div>
+
+  <mat-card>
+    <mat-card-header>
+      <mat-card-title>Saved Curve Versions</mat-card-title>
+    </mat-card-header>
+    <mat-card-content class="table-wrap">
+      <table mat-table [dataSource]="getCurveVersions()">
+        <ng-container matColumnDef="sourceEventId">
+          <th mat-header-cell *matHeaderCellDef>Event</th>
+          <td mat-cell *matCellDef="let curve">{{ curve.sourceEventId }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="active">
+          <th mat-header-cell *matHeaderCellDef>Active</th>
+          <td mat-cell *matCellDef="let curve">{{ curve.active ? 'Yes' : 'No' }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="points">
+          <th mat-header-cell *matHeaderCellDef>Points</th>
+          <td mat-cell *matCellDef="let curve">{{ curve.points }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="createdAt">
+          <th mat-header-cell *matHeaderCellDef>Created</th>
+          <td mat-cell *matCellDef="let curve">{{ formatDate(curve.createdAt) }}</td>
+        </ng-container>
+
+        <ng-container matColumnDef="actions">
+          <th mat-header-cell *matHeaderCellDef>Actions</th>
+          <td mat-cell *matCellDef="let curve">
+            <button mat-stroked-button color="primary" [disabled]="curve.active" (click)="promote(curve.sourceEventId)">
+              Promote
+            </button>
+          </td>
+        </ng-container>
+
+        <tr mat-header-row *matHeaderRowDef="curveColumns"></tr>
+        <tr mat-row *matRowDef="let row; columns: curveColumns;"></tr>
+      </table>
+    </mat-card-content>
+  </mat-card>
+</div>
