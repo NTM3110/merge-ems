@@ -45,6 +45,7 @@ systemctl disable --now maxiems-edge.service 2>/dev/null || true
 rm -f /etc/systemd/system/maxiems-edge.service /etc/sudoers.d/maxiems
 rm -f /usr/local/sbin/maxiems-netcfg /usr/local/sbin/maxiems-wifi /usr/local/sbin/maxiems-gpio /usr/local/sbin/maxiems-keyboard
 rm -rf /var/lib/maxiems/kbd
+rm -f /var/lib/maxiems/deployment-complete
 rm -f /opt/maxiems/current
 default_marker=/etc/maxiems/nginx-default-site-link
 if [[ -e /etc/nginx/sites-enabled/maxiems && ! -L /etc/nginx/sites-enabled/maxiems ]]; then

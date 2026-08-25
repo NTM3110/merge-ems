@@ -14,6 +14,7 @@ grep -Fqx 'MAXIEMS_DATABASE_ROLE=maxiems' "$env_template" || fail 'role default 
 grep -Fqx 'MAXIEMS_DATABASE_PASSWORD=admin' "$env_template" || fail 'database password default is missing'
 grep -Fqx 'MAXIEMS_BOOTSTRAP_ADMIN_USERNAME=admin' "$env_template" || fail 'bootstrap UI username default must be admin'
 grep -Fqx 'MAXIEMS_BOOTSTRAP_ADMIN_PASSWORD=admin' "$env_template" || fail 'bootstrap password default is missing'
+grep -Fqx 'MAXIEMS_ENABLE_SWAY_KIOSK=false' "$env_template" || fail 'fresh installs must default to server-only mode'
 grep -Fq ': "${MAXIEMS_BOOTSTRAP_ADMIN_USERNAME:=admin}"' "$library" || fail 'bootstrap UI username fallback must be admin'
 grep -Fq 'bootstrapAdminUsername="{quote(username)}"' "$library" || fail 'authentication ConfigAdmin must use the bootstrap UI username'
 grep -Fq "echo 'First login: admin / admin. Change the MaxiEMS UI and PostgreSQL passwords immediately.'" "$library" || fail 'first-login message must identify admin/admin'
@@ -31,6 +32,19 @@ grep -Fq 'verify_edge_schema' "$library" || fail 'Edge schema readiness verifica
 grep -Fq "'email_alert_event'" "$library" || fail 'Edge schema readiness must include feature tables'
 grep -Fq 'journalctl --no-pager -u maxiems-edge.service -n 50' "$library" || fail 'bounded Edge diagnostics are missing'
 grep -Fq 'deployment_log=/var/log/maxiems/deploy.log' "$library" || fail 'retained deployment log is missing'
+grep -Fq "log_phase 'installing and validating Nginx site'" "$library" || fail 'Nginx failures need an accurate deployment phase'
+grep -Fq 'complete_marker=/var/lib/maxiems/deployment-complete' "$library" || fail 'completion marker writer is missing'
+grep -Fq 'frontend_mode=${2:-}' "$library" || fail 'frontend mode override is missing'
+if grep -Eq '^[[:space:]]*listen.*default_server' "$deploy_dir/nginx/maxiems.conf.template"; then
+    fail 'MaxiEMS Nginx site must coexist with an existing default server'
+fi
+grep -Eq '^[[:space:]]*server_name[[:space:]]+localhost[[:space:]]+' "$deploy_dir/nginx/maxiems.conf.template" || fail 'Nginx localhost/Host matching is missing'
+grep -Fq '$hostname' "$deploy_dir/nginx/maxiems.conf.template" || fail 'Nginx appliance-hostname matching is missing'
+if grep -Fq '~^.+$' "$deploy_dir/nginx/maxiems.conf.template"; then
+    fail 'MaxiEMS Nginx site must not capture unrelated administrator-owned host names'
+fi
+grep -Fq -- '--resume-incomplete' "$deploy_dir/install.sh" || fail 'partial-install resume option is missing'
+grep -Fq 'deployment-complete' "$deploy_dir/uninstall.sh" || fail 'uninstall must remove the completion marker'
 if grep -R -E '(BmsDatabaseImpl|PlatformAuthenticationServiceImpl|ctrlApiWebsocket0)' "$deploy_dir/config-seed" >/dev/null; then
     fail 'bootstrap ConfigAdmin records must be generated, not included in the portable seed'
 fi

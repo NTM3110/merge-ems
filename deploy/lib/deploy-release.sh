@@ -5,6 +5,9 @@ set -euo pipefail
 
 mode=${1:-}
 [[ "$mode" == fresh || "$mode" == upgrade ]] || { echo 'Usage: deploy-release.sh <fresh|upgrade>' >&2; exit 2; }
+frontend_mode=${2:-}
+[[ -z "$frontend_mode" || "$frontend_mode" == server-only || "$frontend_mode" == kiosk ]] \
+	|| { echo 'Usage: deploy-release.sh <fresh|upgrade> [server-only|kiosk]' >&2; exit 2; }
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] || { echo 'Run as root.' >&2; exit 1; }
 release_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -62,6 +65,47 @@ source "$env_file"
 : "${MAXIEMS_BOOTSTRAP_ADMIN_PASSWORD:=admin}"
 : "${MAXIEMS_KIOSK_USER:=admin}"
 : "${MAXIEMS_ENABLE_SWAY_KIOSK:=false}"
+if [[ -n "$frontend_mode" ]]; then
+	if [[ "$frontend_mode" == kiosk ]]; then
+		MAXIEMS_ENABLE_SWAY_KIOSK=true
+	else
+		MAXIEMS_ENABLE_SWAY_KIOSK=false
+	fi
+	python3 - "$env_file" "$MAXIEMS_ENABLE_SWAY_KIOSK" <<'PY'
+import os
+import pathlib
+import sys
+import tempfile
+
+path = pathlib.Path(sys.argv[1])
+value = sys.argv[2]
+lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+replacement = f"MAXIEMS_ENABLE_SWAY_KIOSK={value}\n"
+matches = [index for index, line in enumerate(lines) if line.startswith("MAXIEMS_ENABLE_SWAY_KIOSK=")]
+if len(matches) > 1:
+    raise SystemExit("MAXIEMS_ENABLE_SWAY_KIOSK occurs more than once in the environment file")
+if matches:
+    lines[matches[0]] = replacement
+else:
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    lines.append(replacement)
+fd, temporary = tempfile.mkstemp(prefix=".maxiems-env-", dir=path.parent)
+try:
+    os.fchmod(fd, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as output:
+        output.writelines(lines)
+        output.flush()
+        os.fsync(output.fileno())
+    os.chown(temporary, 0, 0)
+    os.replace(temporary, path)
+finally:
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+PY
+fi
 [[ "$MAXIEMS_WEB_ROOT" = /* ]] || { echo 'MAXIEMS_WEB_ROOT must be absolute.' >&2; exit 2; }
 [[ "$MAXIEMS_WEB_ROOT" != *$'\n'* && "$MAXIEMS_WEB_ROOT" != *$'\r'* ]] || { echo 'MAXIEMS_WEB_ROOT must not contain newlines.' >&2; exit 2; }
 for setting in MAXIEMS_INITIALIZE_POSTGRES MAXIEMS_ENABLE_SWAY_KIOSK; do
@@ -456,6 +500,7 @@ fi
 
 install -d -m 0755 -o root -g root "$MAXIEMS_WEB_ROOT"
 cp -a "$target/ui/." "$MAXIEMS_WEB_ROOT/"
+log_phase 'installing and validating Nginx site'
 install_nginx_site
 
 log_phase 'installing MaxiEMS service and web assets'
@@ -481,5 +526,11 @@ verify_edge_schema
 for service in ${MAXIEMS_OPTIONAL_SERVICES:-}; do
 	systemctl try-restart "$service" || true
 done
+complete_marker=/var/lib/maxiems/deployment-complete
+marker_temporary=$(mktemp /var/lib/maxiems/.deployment-complete.XXXXXX)
+printf '%s\n' "$version" > "$marker_temporary"
+chown root:root "$marker_temporary"
+chmod 0644 "$marker_temporary"
+mv -f "$marker_temporary" "$complete_marker"
 log_phase "completed MaxiEMS $version installation"
 echo 'First login: admin / admin. Change the MaxiEMS UI and PostgreSQL passwords immediately.'

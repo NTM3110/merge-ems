@@ -9,6 +9,21 @@ version=${1:-}
 	printf 'Use semantic version format vX.Y.Z, for example v0.0.6.\n' >&2
 	exit 2
 }
+shift
+reuse_runtime_from=''
+while (( $# > 0 )); do
+    case "$1" in
+    --reuse-runtime-from)
+        (( $# >= 2 )) || { echo '--reuse-runtime-from requires a release directory.' >&2; exit 2; }
+        reuse_runtime_from=$2
+        shift 2
+        ;;
+    *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
+    esac
+done
+if [[ -n "$reuse_runtime_from" ]]; then
+    reuse_runtime_from=$(cd -- "$reuse_runtime_from" && pwd)
+fi
 
 release_root="$repo_root/releases/maxiems-deploy-$version"
 edge_jar="$repo_root/maxiems/build/openems-edge.jar"
@@ -61,43 +76,91 @@ fi
 
 printf 'Testing deployment migration assets...\n'
 bash -n "$repo_root/deploy/run-migrations.sh"
+bash -n "$repo_root/deploy/install.sh"
 bash -n "$repo_root/deploy/upgrade.sh"
+bash -n "$repo_root/deploy/uninstall.sh"
+bash -n "$repo_root/deploy/lib/deploy-release.sh"
 bash "$repo_root/deploy/tests/test-appliance-bootstrap.sh"
 bash "$repo_root/deploy/run-migrations.sh" --validate-only
 bash "$repo_root/deploy/tests/test-003-add-modbus2-dual-wan.sh"
 bash "$repo_root/deploy/tests/test-migration-runner.sh"
 bash "$repo_root/deploy/tests/test-keyboard-deployment.sh"
 
-printf 'Building OpenEMS Edge...\n'
-(cd "$repo_root/maxiems" && ./gradlew buildEdge --no-daemon)
-[[ -f "$edge_jar" ]] || { printf 'Edge JAR was not produced: %s\n' "$edge_jar" >&2; exit 1; }
+runtime_source_version=''
+if [[ -n "$reuse_runtime_from" ]]; then
+    [[ -f "$reuse_runtime_from/BUILD-METADATA" && -f "$reuse_runtime_from/SHA256SUMS" \
+        && -d "$reuse_runtime_from/edge" && -d "$reuse_runtime_from/helpers" ]] || {
+        printf 'Runtime source is not a complete release: %s\n' "$reuse_runtime_from" >&2
+        exit 1
+    }
+    runtime_source_version=$(awk -F= '$1 == "version" { print $2; exit }' "$reuse_runtime_from/BUILD-METADATA")
+    [[ "$runtime_source_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+        printf 'Runtime source has invalid version metadata: %s\n' "$reuse_runtime_from" >&2
+        exit 1
+    }
+    printf 'Verifying runtime source %s...\n' "$runtime_source_version"
+    (cd "$reuse_runtime_from" && sha256sum -c SHA256SUMS)
+    if find "$reuse_runtime_from/edge" "$reuse_runtime_from/helpers" -mindepth 1 ! -type d ! -type f -print -quit | grep -q .; then
+        printf 'Runtime source contains an unchecked non-regular entry in edge/ or helpers/: %s\n' "$reuse_runtime_from" >&2
+        exit 1
+    fi
+    while IFS= read -r -d '' runtime_file; do
+        runtime_relative=.${runtime_file#"$reuse_runtime_from"}
+        awk -v expected="$runtime_relative" 'substr($0, 67) == expected { found = 1 } END { exit !found }' \
+            "$reuse_runtime_from/SHA256SUMS" || {
+            printf 'Runtime file is not covered by the source checksum manifest: %s\n' "$runtime_relative" >&2
+            exit 1
+        }
+    done < <(find "$reuse_runtime_from/edge" "$reuse_runtime_from/helpers" -type f -print0)
+else
+    printf 'Building OpenEMS Edge...\n'
+    (cd "$repo_root/maxiems" && ./gradlew buildEdge --no-daemon)
+    [[ -f "$edge_jar" ]] || { printf 'Edge JAR was not produced: %s\n' "$edge_jar" >&2; exit 1; }
+fi
 
-printf 'Building static BMS UI...\n'
+printf 'Checking and building static BMS UI...\n'
+(cd "$repo_root/maxicom-bms-svelte" && npm run check)
 (cd "$repo_root/maxicom-bms-svelte" && env -u VITE_OPENEMS_WS_URL npm run build)
 [[ -d "$ui_dist" ]] || { printf 'UI build directory was not produced: %s\n' "$ui_dist" >&2; exit 1; }
 
 mkdir -p "$release_root"/{edge,ui,helpers}
 install -m 0644 "$repo_root/release.txt" "$release_root/release.txt"
-install -m 0644 "$edge_jar" "$release_root/edge/openems-edge.jar"
+if [[ -n "$reuse_runtime_from" ]]; then
+    cp -a "$reuse_runtime_from/edge/." "$release_root/edge/"
+    cp -a "$reuse_runtime_from/helpers/." "$release_root/helpers/"
+else
+    install -m 0644 "$edge_jar" "$release_root/edge/openems-edge.jar"
+fi
 cp -a "$ui_dist/." "$release_root/ui/"
-install -m 0750 "$repo_root/maxiems/scripts/netcfg.sh" "$release_root/helpers/maxiems-netcfg"
-install -m 0750 "$repo_root/maxiems/scripts/maxiems-wifi" "$release_root/helpers/maxiems-wifi"
-install -m 0750 "$repo_root/maxiems/scripts/maxiems-gpio" "$release_root/helpers/maxiems-gpio"
-install -m 0750 "$repo_root/maxiems/scripts/maxiems-keyboard" "$release_root/helpers/maxiems-keyboard"
-install -m 0755 "$repo_root/maxiems/scripts/maxiems-keyboard-controller" "$release_root/helpers/maxiems-keyboard-controller"
-install -m 0755 "$repo_root/scripts/wvkbd-mobintl" "$release_root/helpers/wvkbd-mobintl"
+if [[ -z "$reuse_runtime_from" ]]; then
+    install -m 0750 "$repo_root/maxiems/scripts/netcfg.sh" "$release_root/helpers/maxiems-netcfg"
+    install -m 0750 "$repo_root/maxiems/scripts/maxiems-wifi" "$release_root/helpers/maxiems-wifi"
+    install -m 0750 "$repo_root/maxiems/scripts/maxiems-gpio" "$release_root/helpers/maxiems-gpio"
+    install -m 0750 "$repo_root/maxiems/scripts/maxiems-keyboard" "$release_root/helpers/maxiems-keyboard"
+    install -m 0755 "$repo_root/maxiems/scripts/maxiems-keyboard-controller" "$release_root/helpers/maxiems-keyboard-controller"
+    install -m 0755 "$repo_root/scripts/wvkbd-mobintl" "$release_root/helpers/wvkbd-mobintl"
+fi
 cp -a "$repo_root/deploy" "$release_root/deploy"
 
 git_revision=$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || printf 'unknown')
 build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+edge_build_metadata='./gradlew buildEdge --no-daemon'
+if [[ -n "$reuse_runtime_from" ]]; then
+    edge_build_metadata="reused verified runtime from $runtime_source_version"
+fi
 cat > "$release_root/BUILD-METADATA" <<EOF
 version=$version
 git_revision=$git_revision
 built_at_utc=$build_time
-edge_build_command=./gradlew buildEdge --no-daemon
+edge_build_command=$edge_build_metadata
+ui_source=maxicom-bms-svelte
+ui_check_command=npm run check
 ui_build_command=npm run build
 ui_websocket_url=ws(s)://browser-host:8085
 EOF
+if [[ -n "$reuse_runtime_from" ]]; then
+    printf 'runtime_source_version=%s\n' "$runtime_source_version" >> "$release_root/BUILD-METADATA"
+fi
 
 (cd "$release_root" && LC_ALL=C find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 printf 'Created deployment bundle: %s\n' "$release_root"

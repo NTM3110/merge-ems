@@ -10,8 +10,10 @@ else
     keyboard="$root/scripts/wvkbd-mobintl"
 fi
 grep -Fqx 'exec /opt/maxiems/current/helpers/maxiems-keyboard-controller' "$root/deploy/kiosk/maxiems-sway-kiosk.conf"
-grep -Fq 'Existing MaxiEMS installation detected' "$root/deploy/install.sh"
+grep -Fq 'Existing completed MaxiEMS installation detected' "$root/deploy/install.sh"
 grep -Fq 'No existing MaxiEMS installation detected' "$root/deploy/upgrade.sh"
+grep -Fq -- '--server-only' "$root/deploy/install.sh"
+grep -Fq -- '--kiosk' "$root/deploy/upgrade.sh"
 forbidden_entrypoint_call() {
     local caller=$1 forbidden=$2
     if grep -Eq "(^|[[:space:]])(bash|source|\\.)[[:space:]].*${forbidden//./\\.}" "$caller"; then

@@ -3,7 +3,7 @@
 Build on the release workstation:
 
 ```bash
-./scripts/create-deploy-release.sh v0.0.11
+./scripts/create-deploy-release.sh v0.0.18 --reuse-runtime-from releases/maxiems-deploy-v0.0.17
 ```
 
 Release versions use `vX.Y.Z` semantic versioning. The resulting
@@ -16,17 +16,21 @@ Copy that directory to the RK3566 Ubuntu 24.04 ARM64 host. For a first install,
 run:
 
 ```bash
-sudo ./deploy/install.sh
+sudo ./deploy/install.sh --server-only
 sudo ./deploy/verify.sh
 ```
 
 For an existing MaxiEMS target, the complete upgrade is one command:
 
 ```bash
-sudo ./deploy/upgrade.sh
+sudo ./deploy/upgrade.sh --server-only
 ```
 
-`install.sh` is fresh-device only and refuses existing MaxiEMS installations.
+`install.sh` is fresh-device only and refuses completed MaxiEMS installations.
+If an earlier installer stopped after creating `/opt`, ConfigAdmin, or a unit
+file but before completing validation, resume explicitly with
+`sudo ./deploy/install.sh --resume-incomplete --server-only`. The completion
+marker is written only after Nginx, Edge, and the database schema are ready.
 `upgrade.sh` is existing-install only: it stops Edge before migrations and uses
 the neutral `deploy/lib/deploy-release.sh` library directly; it never invokes or
 sources `install.sh`. This preserves releases, configuration, and runtime state
@@ -110,7 +114,14 @@ role/database but never overwrites an existing database role or password.
 Change it before install if the existing localhost:80/kiosk deployment serves a
 different directory. Set `MAXIEMS_OPTIONAL_SERVICES` to existing external unit
 names (space-separated) only when they should be restarted after a UI deploy.
-## Optional Sway Chromium kiosk
+## Frontend server and optional Sway Chromium kiosk
+
+The default `--server-only` mode starts Nginx and Edge but does not start Sway
+or Chromium and does not modify GNOME/GDM. Open `http://localhost` manually in
+a GNOME browser, or use `http://<appliance-IP>` from the LAN. The mode is saved
+in `/etc/maxiems/maxiems.env`. A later release can enable the existing kiosk
+flow with `sudo ./deploy/upgrade.sh --kiosk`, and can switch back with
+`sudo ./deploy/upgrade.sh --server-only`.
 
 The installer can provision a local Sway/Chromium kiosk without GDM, GNOME,
 X11, or a second Chromium systemd launcher. Edit `/etc/maxiems/maxiems.env`
@@ -170,7 +181,11 @@ netplan and administrator-created NetworkManager profiles are not modified.
 
 The installer installs Java 21, Nginx, and PostgreSQL when missing, enables and
 starts local PostgreSQL, and owns the dedicated
-`sites-available/maxiems` configuration for the configured web root. Its SPA
+`sites-available/maxiems` configuration for the configured web root. The site
+does not declare `default_server`, so it can coexist with another port-80
+default site. It matches `localhost`, the appliance hostname, and IPv4/IPv6
+literals without claiming unrelated administrator-owned hostnames. Its
+SPA
 fallback serves `index.html` for direct routes such as `/login` and `/dashboard`.
 The distro default site's exact symlink target is recorded before it is disabled
 and is restored by uninstall when that target still exists. Nginx configuration

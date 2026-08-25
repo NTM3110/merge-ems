@@ -8,6 +8,7 @@ bash -n "$release_root/deploy/run-migrations.sh"
 bash -n "$release_root/deploy/install.sh"
 bash -n "$release_root/deploy/lib/deploy-release.sh"
 bash -n "$release_root/deploy/upgrade.sh"
+bash -n "$release_root/deploy/uninstall.sh"
 bash "$release_root/deploy/tests/test-appliance-bootstrap.sh"
 bash "$release_root/deploy/tests/test-keyboard-deployment.sh"
 bash "$release_root/deploy/run-migrations.sh" --validate-only
@@ -86,7 +87,11 @@ if f'\troot "{escaped_root}";' not in lines:
 if "\t\ttry_files $uri $uri/ /index.html;" not in lines:
     raise SystemExit("MaxiEMS Nginx SPA fallback is missing.")
 PY
-	[[ ! -e /etc/nginx/sites-enabled/default && ! -L /etc/nginx/sites-enabled/default ]] || { echo 'The distro default Nginx site is still enabled.' >&2; exit 1; }
+	grep -Eq '^[[:space:]]*server_name[[:space:]]+localhost[[:space:]]+' /etc/nginx/sites-available/maxiems || { echo 'MaxiEMS Nginx host matching is missing.' >&2; exit 1; }
+	if grep -Eq '^[[:space:]]*listen.*default_server' /etc/nginx/sites-available/maxiems; then
+		echo 'MaxiEMS Nginx site must not declare default_server.' >&2
+		exit 1
+	fi
 	if [[ -f /etc/maxiems/nginx-default-site-link ]]; then
 		[[ -s /etc/maxiems/nginx-default-site-link ]] || { echo 'Saved Nginx default-site link is empty.' >&2; exit 1; }
 	fi
@@ -107,4 +112,5 @@ PY
 		systemd-analyze cat-config systemd/logind.conf >/dev/null
 	fi
 fi
+[[ -s /var/lib/maxiems/deployment-complete ]] || { echo 'MaxiEMS deployment-complete marker is missing.' >&2; exit 1; }
 echo 'MaxiEMS release integrity and Edge service checks passed.'
