@@ -227,6 +227,7 @@
 	bnd.identity;id='io.openems.edge.bms.core',\
 	bnd.identity;id='io.openems.edge.bms.api',\
 	bnd.identity;id='io.openems.edge.bms.platform',\
+	bnd.identity;id='io.openems.edge.modem.4g',\
 	bnd.identity;id='io.openems.edge.controller.tools',\
 	
 
@@ -474,6 +475,7 @@
 	io.openems.edge.bms.core;version=snapshot,\
 	io.openems.edge.bms.api;version=snapshot,\
 	io.openems.edge.bms.platform;version=snapshot,\
+	io.openems.edge.modem.4g;version=snapshot,\
 	io.openems.edge.controller.tools;version=snapshot,\
 	io.openems.wrapper.retrofit2;version=snapshot,\
 	io.openems.wrapper.sdnotify;version=snapshot,\

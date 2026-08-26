@@ -11,7 +11,8 @@ Private-Package: \
 	io.openems.edge.bms.platform.discharge,\
 	io.openems.edge.bms.platform.strings,\
 	io.openems.edge.bms.platform.site,\
-	io.openems.edge.bms.platform.email
+	io.openems.edge.bms.platform.email,\
+	io.openems.edge.bms.platform.modem
 
 -buildpath: \
 	${buildpath},\
@@ -19,6 +20,7 @@ Private-Package: \
 	io.openems.common,\
 	io.openems.edge.common,\
 	io.openems.edge.bms.core,\
+	io.openems.edge.modem.4g,\
 	org.postgresql.jdbc,
 
 -testpath: \
