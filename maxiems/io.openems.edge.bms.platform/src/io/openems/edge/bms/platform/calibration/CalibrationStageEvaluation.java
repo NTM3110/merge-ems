@@ -19,7 +19,7 @@ public record CalibrationStageEvaluation<C>(C checkpoint, List<CalibrationBlocke
 	}
 
 	public enum PersistenceReason {
-		PERIODIC_SAMPLE,
+		PERIODIC_SAMPLE, FINAL_SNAPSHOT,
 		QUALITY_CHANGE,
 		CURRENT_PEAK,
 		DOD_MILESTONE_5_PERCENT,

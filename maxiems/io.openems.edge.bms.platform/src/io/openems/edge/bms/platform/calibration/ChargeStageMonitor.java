@@ -8,8 +8,15 @@ import io.openems.edge.bms.platform.calibration.CalibrationStageEvaluation.Recom
 
 /** Evaluates charge telemetry consistency and temperature-compensated targets. */
 public final class ChargeStageMonitor implements CalibrationStageMonitor<ChargeStageMonitor.Checkpoint> {
-	private static final long MINIMUM_RECHARGE_DURATION_MILLIS = 4L * 60 * 60 * 1000;
-	private static final long MAXIMUM_RECHARGE_DURATION_MILLIS = 8L * 60 * 60 * 1000;
+	/*
+	 * Cell voltage channels are published at 1 mV resolution. The compensated
+	 * string target is calculated as a double, so an otherwise exact endpoint can
+	 * be lower by at most half one cell-channel step per configured cell after
+	 * quantization. Without this allowance the next (current-tapered) Float row is
+	 * evaluated as if Boost were still active and is then correctly rejected by
+	 * the charge-current phase guard, leaving the Boost process BLOCKED forever.
+	 */
+	private static final double CELL_VOLTAGE_QUANTIZATION_HALF_STEP_V = 0.0005;
 
 	@Override
 	public CalibrationStageEvaluation<Checkpoint> evaluate(CalibrationEventConfiguration configuration,
@@ -47,15 +54,13 @@ public final class ChargeStageMonitor implements CalibrationStageMonitor<ChargeS
 			return new CalibrationStageEvaluation<>(updated, List.of(), List.of(),
 					List.of(PersistenceReason.PERIODIC_SAMPLE), Recommendation.CONTINUE);
 		}
-		if (stageType == CalibrationStageType.RECHARGE && durationMillis < MINIMUM_RECHARGE_DURATION_MILLIS) {
-			return new CalibrationStageEvaluation<>(updated, List.of(CalibrationBlocker.CHARGE_DURATION_INCOMPLETE),
-					List.of(), List.of(PersistenceReason.PERIODIC_SAMPLE), Recommendation.BLOCKED);
+		double quantizationAllowanceV = configuration.cellCount() * CELL_VOLTAGE_QUANTIZATION_HALF_STEP_V;
+		if (measurement.stringVoltageV() + quantizationAllowanceV < targets.boostStringVoltageV()) {
+			return new CalibrationStageEvaluation<>(updated, List.of(), List.of(), List.of(PersistenceReason.PERIODIC_SAMPLE),
+					Recommendation.CONTINUE);
 		}
-		if (stageType == CalibrationStageType.RECHARGE && durationMillis > MAXIMUM_RECHARGE_DURATION_MILLIS) {
-			return new CalibrationStageEvaluation<>(updated, List.of(CalibrationBlocker.RECHARGE_DURATION_OUT_OF_RANGE),
-					List.of(), List.of(PersistenceReason.QUALITY_CHANGE), Recommendation.BLOCKED);
-		}
-		return new CalibrationStageEvaluation<>(updated, List.of(), List.of(), List.of(PersistenceReason.PERIODIC_SAMPLE),
+		return new CalibrationStageEvaluation<>(updated, List.of(), List.of(), List.of(PersistenceReason.PERIODIC_SAMPLE,
+				PersistenceReason.FINAL_SNAPSHOT),
 				Recommendation.READY_TO_COMPLETE);
 	}
 

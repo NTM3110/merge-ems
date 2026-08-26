@@ -343,12 +343,50 @@ final class FeatureSchemaMigration {
 		execute(statement,
 				"ALTER TABLE bms.calibration_transition ADD COLUMN IF NOT EXISTS occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()");
 		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_process (
+				id BIGSERIAL PRIMARY KEY,
+				calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
+				calibration_stage_id BIGINT NOT NULL,
+				process_order INTEGER NOT NULL CHECK (process_order >= 0),
+				process_type VARCHAR(64) NOT NULL,
+				attempt_number INTEGER NOT NULL DEFAULT 0 CHECK (attempt_number >= 0),
+				state VARCHAR(32) NOT NULL DEFAULT 'NOT_STARTED' CHECK
+					(state IN ('NOT_STARTED','ACTIVE','BLOCKED','COMPLETED','FAILED')),
+				sampling_policy VARCHAR(32) NOT NULL CHECK
+					(sampling_policy IN ('NONE','FINAL_SNAPSHOT','PERIODIC','CONTINUOUS')),
+				properties JSONB NOT NULL DEFAULT '{}'::jsonb,
+				started_at TIMESTAMPTZ, completed_at TIMESTAMPTZ,
+				started_by UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
+				completed_by UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				UNIQUE (calibration_stage_id,process_order), UNIQUE (id,calibration_event_id,calibration_stage_id),
+				FOREIGN KEY (calibration_stage_id,calibration_event_id)
+					REFERENCES bms.calibration_stage(id,calibration_event_id) ON DELETE RESTRICT,
+				CHECK (started_at IS NULL OR completed_at IS NULL OR started_at <= completed_at)
+			)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_process_transition (
+				id BIGSERIAL PRIMARY KEY,
+				calibration_event_id BIGINT NOT NULL, calibration_stage_id BIGINT NOT NULL,
+				calibration_process_id BIGINT NOT NULL,
+				from_state VARCHAR(32), to_state VARCHAR(32) NOT NULL, action VARCHAR(64) NOT NULL,
+				reason VARCHAR(512), actor_id UUID REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
+				actor_name VARCHAR(160), resulting_event_version BIGINT NOT NULL CHECK (resulting_event_version >= 0),
+				occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				FOREIGN KEY (calibration_process_id,calibration_event_id,calibration_stage_id)
+					REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT
+			)
+			""");
+		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_sample (
 				id BIGSERIAL PRIMARY KEY, calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
-				calibration_stage_id BIGINT NOT NULL, snapshot_generation UUID NOT NULL,
+				calibration_stage_id BIGINT NOT NULL, calibration_process_id BIGINT,
+				process_attempt_number INTEGER CHECK (process_attempt_number IS NULL OR process_attempt_number >= 0),
+				snapshot_generation UUID NOT NULL,
 				snapshot_sequence BIGINT NOT NULL CHECK (snapshot_sequence >= 0), measurement_time TIMESTAMPTZ NOT NULL,
 				persistence_reason VARCHAR(48) NOT NULL CONSTRAINT calibration_sample_reason_check CHECK (persistence_reason IN
-					('PERIODIC_SAMPLE','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF')),
+					('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF')),
 				quality VARCHAR(32) NOT NULL CONSTRAINT calibration_sample_quality_check CHECK (quality IN
 					('VALID','INVALID','STALE','PARTIAL','CONFIGURATION_MISMATCH','CURRENT_UNAVAILABLE','CELL_DATA_INCOMPLETE','LEGACY_UNKNOWN')),
 				blocker_reason VARCHAR(64), raw_current_a NUMERIC, domain_current_a NUMERIC,
@@ -368,8 +406,34 @@ final class FeatureSchemaMigration {
 				FOREIGN KEY (calibration_stage_id,calibration_event_id)
 					REFERENCES bms.calibration_stage(id,calibration_event_id) ON DELETE RESTRICT
 				)
-				""");
+			""");
 		addCalibrationSampleColumns(statement);
+		execute(statement, "ALTER TABLE bms.calibration_sample DROP CONSTRAINT IF EXISTS calibration_sample_reason_check");
+		execute(statement, "ALTER TABLE bms.calibration_sample ADD CONSTRAINT calibration_sample_reason_check CHECK "
+				+ "(persistence_reason IN ('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK',"
+				+ "'DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF'))");
+		execute(statement, "ALTER TABLE bms.calibration_sample ADD COLUMN IF NOT EXISTS calibration_process_id BIGINT");
+		execute(statement,
+				"ALTER TABLE bms.calibration_sample ADD COLUMN IF NOT EXISTS process_attempt_number INTEGER CHECK (process_attempt_number IS NULL OR process_attempt_number >= 0)");
+		execute(statement, """
+			DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='calibration_sample_event_stage_identity'
+					AND conrelid='bms.calibration_sample'::regclass) THEN
+					ALTER TABLE bms.calibration_sample ADD CONSTRAINT calibration_sample_event_stage_identity
+					UNIQUE (id,calibration_event_id,calibration_stage_id);
+				END IF;
+			END $$
+			""");
+		execute(statement, """
+			DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='calibration_sample_process_fk'
+					AND conrelid='bms.calibration_sample'::regclass) THEN
+					ALTER TABLE bms.calibration_sample ADD CONSTRAINT calibration_sample_process_fk
+					FOREIGN KEY (calibration_process_id,calibration_event_id,calibration_stage_id)
+					REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT;
+				END IF;
+			END $$
+			""");
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_cell_sample (
 				calibration_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
@@ -380,9 +444,23 @@ final class FeatureSchemaMigration {
 				quality VARCHAR(32) NOT NULL, availability_warning VARCHAR(64), PRIMARY KEY (calibration_sample_id,cell_index)
 				)
 				""");
+		execute(statement,
+				"ALTER TABLE bms.calibration_process ADD COLUMN IF NOT EXISTS attempt_number INTEGER NOT NULL DEFAULT 0 CHECK (attempt_number >= 0)");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS voltage_v NUMERIC");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS temperature_c NUMERIC");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS resistance_uohm INTEGER");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_sample_reason (
+				calibration_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
+				persistence_reason VARCHAR(48) NOT NULL CHECK (persistence_reason IN
+					('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK',
+					 'DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF')),
+				reason_key VARCHAR(96) NOT NULL DEFAULT '',
+				milestone_value NUMERIC,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				PRIMARY KEY (calibration_sample_id,persistence_reason,reason_key)
+			)
+			""");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soc_pct NUMERIC");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soc_method VARCHAR(32)");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soh_pct NUMERIC");
@@ -399,7 +477,7 @@ final class FeatureSchemaMigration {
 				instrument_resolution NUMERIC CHECK (instrument_resolution IS NULL OR instrument_resolution >= 0),
 				instrument_accuracy NUMERIC CHECK (instrument_accuracy IS NULL OR instrument_accuracy >= 0),
 				calibration_reference VARCHAR(256), actor_id UUID NOT NULL REFERENCES bms.auth_user(id) ON DELETE RESTRICT,
-				actor_name VARCHAR(160) NOT NULL, note TEXT, external_reference VARCHAR(512),
+				actor_name VARCHAR(160) NOT NULL, note TEXT, external_reference VARCHAR(512), calibration_sample_id BIGINT,
 				recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				FOREIGN KEY (calibration_stage_id,calibration_event_id)
 					REFERENCES bms.calibration_stage(id,calibration_event_id) ON DELETE RESTRICT
@@ -443,6 +521,18 @@ final class FeatureSchemaMigration {
 		execute(statement,
 				"ALTER TABLE bms.calibration_manual_evidence ADD COLUMN IF NOT EXISTS external_reference VARCHAR(512)");
 		execute(statement,
+				"ALTER TABLE bms.calibration_manual_evidence ADD COLUMN IF NOT EXISTS calibration_sample_id BIGINT");
+		execute(statement, """
+			DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='calibration_evidence_sample_fk'
+					AND conrelid='bms.calibration_manual_evidence'::regclass) THEN
+					ALTER TABLE bms.calibration_manual_evidence ADD CONSTRAINT calibration_evidence_sample_fk
+					FOREIGN KEY (calibration_sample_id,calibration_event_id,calibration_stage_id)
+					REFERENCES bms.calibration_sample(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT;
+				END IF;
+			END $$
+			""");
+		execute(statement,
 				"ALTER TABLE bms.calibration_manual_evidence ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()");
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_report (
@@ -456,13 +546,15 @@ final class FeatureSchemaMigration {
 		execute(statement, "CREATE UNIQUE INDEX IF NOT EXISTS calibration_stage_one_current_per_event ON bms.calibration_stage(calibration_event_id) WHERE state IN ('ACTIVE','BLOCKED','REVALIDATION_REQUIRED')");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_event_history ON bms.calibration_event(string_id,created_at DESC)");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_sample_event_stage_time ON bms.calibration_sample(calibration_event_id,calibration_stage_id,measurement_time)");
+		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_process_active ON bms.calibration_process(calibration_event_id,calibration_stage_id) WHERE state IN ('ACTIVE','BLOCKED')");
+		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_process_transition_history ON bms.calibration_process_transition(calibration_event_id,calibration_stage_id,occurred_at)");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_manual_evidence_event_stage ON bms.calibration_manual_evidence(calibration_event_id,calibration_stage_id,recorded_at)");
 
 		execute(statement, """
 			CREATE OR REPLACE FUNCTION bms.reject_calibration_append_only_mutation() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION '% is append-only', TG_TABLE_NAME USING ERRCODE='55000'; END; $$ LANGUAGE plpgsql
 			""");
-		for (var table : new String[] { "calibration_transition", "calibration_sample", "calibration_cell_sample",
+		for (var table : new String[] { "calibration_transition", "calibration_process_transition", "calibration_sample", "calibration_sample_reason", "calibration_cell_sample",
 				"calibration_manual_evidence", "calibration_report" }) {
 			execute(statement, "DROP TRIGGER IF EXISTS " + table + "_append_only ON bms." + table);
 			execute(statement, "CREATE TRIGGER " + table + "_append_only BEFORE UPDATE OR DELETE ON bms." + table
@@ -471,7 +563,14 @@ final class FeatureSchemaMigration {
 		execute(statement, """
 			CREATE OR REPLACE FUNCTION bms.guard_calibration_event_mutation() RETURNS trigger AS $$
 			BEGIN
-				IF TG_OP='DELETE' THEN RAISE EXCEPTION 'calibration events cannot be hard-deleted' USING ERRCODE='55000'; END IF;
+				IF TG_OP='DELETE' THEN
+					IF OLD.status <> 'DRAFT' OR OLD.current_stage_id IS NOT NULL
+							OR OLD.started_at IS NOT NULL OR OLD.closed_at IS NOT NULL
+							OR NOT COALESCE(current_setting('bms.calibration.delete_draft_event_id',true)=OLD.id::text,false) THEN
+						RAISE EXCEPTION 'calibration events cannot be hard-deleted' USING ERRCODE='55000';
+					END IF;
+					RETURN OLD;
+				END IF;
 				IF OLD.closed_at IS NOT NULL THEN RAISE EXCEPTION 'closed calibration events are immutable' USING ERRCODE='55000'; END IF;
 				IF NEW.configuration_snapshot IS DISTINCT FROM OLD.configuration_snapshot THEN
 					RAISE EXCEPTION 'calibration configuration snapshot is immutable' USING ERRCODE='55000';
@@ -484,7 +583,16 @@ final class FeatureSchemaMigration {
 		execute(statement, """
 			CREATE OR REPLACE FUNCTION bms.guard_calibration_stage_mutation() RETURNS trigger AS $$
 			BEGIN
-				IF TG_OP='DELETE' THEN RAISE EXCEPTION 'calibration stages cannot be hard-deleted' USING ERRCODE='55000'; END IF;
+				IF TG_OP='DELETE' THEN
+					IF OLD.state <> 'NOT_STARTED' OR OLD.started_at IS NOT NULL OR OLD.completed_at IS NOT NULL
+							OR NOT COALESCE(current_setting('bms.calibration.delete_draft_event_id',true)=OLD.calibration_event_id::text,false)
+							OR NOT EXISTS (SELECT 1 FROM bms.calibration_event e
+								WHERE e.id=OLD.calibration_event_id AND e.status='DRAFT'
+								AND e.current_stage_id IS NULL AND e.started_at IS NULL AND e.closed_at IS NULL) THEN
+						RAISE EXCEPTION 'calibration stages cannot be hard-deleted' USING ERRCODE='55000';
+					END IF;
+					RETURN OLD;
+				END IF;
 				IF EXISTS (SELECT 1 FROM bms.calibration_event e
 					WHERE e.id=OLD.calibration_event_id AND e.closed_at IS NOT NULL) THEN
 					RAISE EXCEPTION 'terminal calibration stages are immutable' USING ERRCODE='55000';

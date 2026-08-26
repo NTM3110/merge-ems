@@ -71,5 +71,10 @@ final class CalibrationMeasurementValidator {
 		static Requirements discharge() {
 			return new Requirements(true, true, true, true, false, false);
 		}
+
+		/** Cool-down is a thermal condition: require the fresh snapshot, ambient and complete cell temperatures only. */
+		static Requirements cooldown() {
+			return new Requirements(false, false, true, false, false, false);
+		}
 	}
 }

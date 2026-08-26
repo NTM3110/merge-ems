@@ -3,7 +3,6 @@ package io.openems.edge.bms.platform.calibration;
 import java.util.ArrayList;
 import java.util.List;
 
-import io.openems.edge.bms.platform.calibration.CalibrationCalculations.FloatCurrentResult;
 import io.openems.edge.bms.platform.calibration.CalibrationCalculations.TemperatureTargets;
 import io.openems.edge.bms.platform.calibration.CalibrationStageEvaluation.PersistenceReason;
 import io.openems.edge.bms.platform.calibration.CalibrationStageEvaluation.Recommendation;
@@ -14,7 +13,15 @@ public final class FloatChargeStageMonitor implements CalibrationStageMonitor<Fl
 	@Override
 	public CalibrationStageEvaluation<Checkpoint> evaluate(CalibrationEventConfiguration configuration,
 			CalibrationStageType stageType, CalibrationMeasurement measurement, Checkpoint checkpoint, long nowMillis) {
-		if (stageType != CalibrationStageType.PRE_DISCHARGE_FLOAT
+		return evaluate(configuration, stageType, measurement, checkpoint, nowMillis, CalibrationDemoTimeScale.REAL_TIME);
+	}
+
+	public CalibrationStageEvaluation<Checkpoint> evaluate(CalibrationEventConfiguration configuration,
+			CalibrationStageType stageType, CalibrationMeasurement measurement, Checkpoint checkpoint, long nowMillis,
+			int demoTimeScaleFactor) {
+		CalibrationDemoTimeScale.requireSupported(demoTimeScaleFactor);
+		if (stageType != CalibrationStageType.INITIAL_CHARGE && stageType != CalibrationStageType.RECHARGE
+				&& stageType != CalibrationStageType.PRE_DISCHARGE_FLOAT
 				&& stageType != CalibrationStageType.POST_RECHARGE_FLOAT) {
 			throw new IllegalArgumentException("FloatChargeStageMonitor does not support " + stageType);
 		}
@@ -37,37 +44,60 @@ public final class FloatChargeStageMonitor implements CalibrationStageMonitor<Fl
 					List.of(CalibrationBlocker.PHASE_CURRENT_INCONSISTENT), List.of(),
 					List.of(PersistenceReason.QUALITY_CHANGE), Recommendation.BLOCKED);
 		}
+		TemperatureTargets targets = CalibrationCalculations.temperatureTargets(configuration,
+				averageCellTemperature(measurement));
 		double magnitude = Math.abs(measurement.domainCurrentA());
+		boolean voltageInRange = Math.abs(measurement.stringVoltageV() - targets.floatStringVoltageV())
+				<= configuration.floatVoltageToleranceV();
+		boolean currentInRange = magnitude >= configuration.floatCurrentMinA()
+				&& magnitude <= configuration.floatCurrentMaxA();
+		if (!voltageInRange || !currentInRange) {
+			return new CalibrationStageEvaluation<>(resetWindow(targets, checkpoint, measurement, magnitude), List.of(), List.of(),
+					List.of(PersistenceReason.PERIODIC_SAMPLE), Recommendation.CONTINUE);
+		}
 		// A bad sample invalidates the old observation window. The next valid sample
 		// starts a new window instead of silently retaining evidence from the invalid
 		// one (or immediately reusing the old maximum as if no gap occurred).
 		boolean restartingWindow = checkpoint != null && checkpoint.invalidWindow();
 		double previousMaximum = checkpoint == null || restartingWindow ? 0.0 : checkpoint.maxFloatCurrentA();
 		double maximum = Math.max(previousMaximum, magnitude);
-		FloatCurrentResult result = CalibrationCalculations.evaluateFloatCurrent(maximum,
-				configuration.floatCurrentLimitA(), configuration.floatOvercurrentReferenceA());
-		TemperatureTargets targets = CalibrationCalculations.temperatureTargets(configuration,
-				averageCellTemperature(measurement));
+		// The event-owned inclusive Float range is the completion policy.  Do not
+		// additionally apply the historical per-stage float-current limit here: its
+		// Initial Baseline default is 0.1 A and would reject the configured 0.1-0.2 A
+		// stable window before the operator's immutable maximum is reached.
+		var result = CalibrationCalculations.FloatCurrentResult.PASS;
+		long stableSince = checkpoint == null || restartingWindow || checkpoint.stableSinceMillis() == null
+				? measurement.capturedAt() : checkpoint.stableSinceMillis();
+		int effectiveTimeScale = stageType == CalibrationStageType.PRE_DISCHARGE_FLOAT
+				? CalibrationDemoTimeScale.REAL_TIME : demoTimeScaleFactor;
+		long stableDurationMillis = CalibrationDemoTimeScale.scaledElapsedMillis(measurement.capturedAt() - stableSince,
+				effectiveTimeScale);
 		var updated = new Checkpoint(targets, maximum, result,
 				checkpoint == null || restartingWindow ? 1 : checkpoint.sampleCount() + 1,
-				false, measurement.snapshotGeneration(), measurement.snapshotSequence(), measurement.capturedAt());
+				false, stableSince, stableDurationMillis, measurement.snapshotGeneration(), measurement.snapshotSequence(), measurement.capturedAt());
 		var persistence = new ArrayList<PersistenceReason>();
 		persistence.add(PersistenceReason.PERIODIC_SAMPLE);
 		if (maximum > previousMaximum) {
 			persistence.add(PersistenceReason.CURRENT_PEAK);
 		}
-		var resultBlockers = result == FloatCurrentResult.PASS ? List.<CalibrationBlocker>of()
-				: List.of(CalibrationBlocker.FLOAT_CURRENT_CHECK_FAILED);
-		return new CalibrationStageEvaluation<>(updated, resultBlockers, List.of(), persistence,
-				resultBlockers.isEmpty() ? Recommendation.READY_TO_COMPLETE : Recommendation.BLOCKED);
+		boolean stable = stableDurationMillis >= configuration.floatStableDurationMinutes() * 60_000L;
+		if (stable) persistence.add(PersistenceReason.FINAL_SNAPSHOT);
+		return new CalibrationStageEvaluation<>(updated, List.of(), List.of(), persistence,
+				stable ? Recommendation.READY_TO_COMPLETE : Recommendation.CONTINUE);
+	}
+
+	private static Checkpoint resetWindow(TemperatureTargets targets, Checkpoint checkpoint, CalibrationMeasurement measurement,
+			double magnitude) {
+		return new Checkpoint(targets, magnitude, CalibrationCalculations.FloatCurrentResult.DATA_INVALID, checkpoint == null ? 1 : checkpoint.sampleCount() + 1,
+				false, null, 0, measurement.snapshotGeneration(), measurement.snapshotSequence(), measurement.capturedAt());
 	}
 
 	private static Checkpoint invalidate(Checkpoint checkpoint, CalibrationMeasurement measurement) {
 		if (checkpoint == null) {
 			return null;
 		}
-		return new Checkpoint(checkpoint.targets(), checkpoint.maxFloatCurrentA(), FloatCurrentResult.DATA_INVALID,
-				checkpoint.sampleCount(), true,
+		return new Checkpoint(checkpoint.targets(), checkpoint.maxFloatCurrentA(), CalibrationCalculations.FloatCurrentResult.DATA_INVALID,
+				checkpoint.sampleCount(), true, null, 0,
 				measurement == null ? checkpoint.snapshotGeneration() : measurement.snapshotGeneration(),
 				measurement == null ? checkpoint.snapshotSequence() : measurement.snapshotSequence(),
 				measurement == null ? checkpoint.lastMeasurementTime() : measurement.capturedAt());
@@ -78,8 +108,9 @@ public final class FloatChargeStageMonitor implements CalibrationStageMonitor<Fl
 				.orElseThrow();
 	}
 
-	public record Checkpoint(TemperatureTargets targets, double maxFloatCurrentA, FloatCurrentResult result,
-			int sampleCount, boolean invalidWindow, java.util.UUID snapshotGeneration, long snapshotSequence,
+	public record Checkpoint(TemperatureTargets targets, double maxFloatCurrentA, CalibrationCalculations.FloatCurrentResult result,
+			int sampleCount, boolean invalidWindow, Long stableSinceMillis, long stableDurationMillis,
+			java.util.UUID snapshotGeneration, long snapshotSequence,
 			long lastMeasurementTime) {
 	}
 }

@@ -80,6 +80,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 	private long snapshotSequence;
 	private UUID snapshotGeneration;
 	private long snapshotGenerationStartedAt;
+	private long lastScheduledCalculationAt;
 	private Config config;
 
 	public ControllerBmsHuasuTcBulkCreatorImpl() {
@@ -107,6 +108,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		this.snapshotSequence = 0;
 		this.snapshotGeneration = UUID.randomUUID();
 		this.snapshotGenerationStartedAt = System.currentTimeMillis();
+		this.lastScheduledCalculationAt = 0;
 	}
 
 	@Modified
@@ -131,6 +133,7 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		this.snapshotSequence = 0;
 		this.snapshotGeneration = null;
 		this.snapshotGenerationStartedAt = 0;
+		this.lastScheduledCalculationAt = 0;
 		super.deactivate();
 	}
 
@@ -145,12 +148,22 @@ public class ControllerBmsHuasuTcBulkCreatorImpl extends AbstractOpenemsComponen
 		if (!this.config.stringId().matches("\\d+")) {
 			return;
 		}
+		var now = System.currentTimeMillis();
+		if (!shouldRunScheduledCalculation(this.lastScheduledCalculationAt, now,
+				this.config.snapshotIntervalSeconds())) {
+			return;
+		}
 		try {
 			this.calculateNow();
+			this.lastScheduledCalculationAt = now;
 		} catch (Exception e) {
 			throw new OpenemsNamedException(OpenemsError.GENERIC,
 					"Unable to calculate BMS string [" + this.config.stringId() + "]: " + exceptionSummary(e));
 		}
+	}
+
+	static boolean shouldRunScheduledCalculation(long lastScheduledAt, long now, int intervalSeconds) {
+		return lastScheduledAt == 0 || now - lastScheduledAt >= Math.max(1, intervalSeconds) * 1_000L;
 	}
 
 	/**

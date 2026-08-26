@@ -33,6 +33,8 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ActionInt
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAction;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CellSample;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CreateCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeletedEvent;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventStatus;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventSummary;
@@ -78,13 +80,50 @@ public class CalibrationJsonApiTest {
 		var builder = new JsonApiBuilder();
 		api.buildJsonApiRoutes(builder);
 		for (var method : List.of(CalibrationJsonApi.GET, CalibrationJsonApi.START,
-				CalibrationJsonApi.APPEND_EVIDENCE, CalibrationJsonApi.EXECUTE_STAGE_ACTION, CalibrationJsonApi.REDO_STAGE,
+				CalibrationJsonApi.DELETE_DRAFT,
+				CalibrationJsonApi.APPEND_EVIDENCE, CalibrationJsonApi.EXECUTE_STAGE_ACTION,
+				CalibrationJsonApi.START_PROCESS, CalibrationJsonApi.COMPLETE_PROCESS,
+				CalibrationJsonApi.CONFIGURE_DEMO_TIME_SCALE, CalibrationJsonApi.REDO_STAGE,
 				CalibrationJsonApi.SAMPLES, CalibrationJsonApi.HISTORY)) {
 			var call = new Call<JsonrpcRequest, JsonrpcResponse>(new GenericJsonrpcRequest(method, new JsonObject()));
 			builder.handle(call);
 			assertEquals("BMS session is invalid or expired",
 					call.getResponse().toJsonObject().getAsJsonObject("error").get("message").getAsString());
 		}
+	}
+
+	@Test
+	public void deleteDraftUsesAuthenticatedVersionedCommandAndReturnsDeletedEventId() throws Exception {
+		var service = new CaptureService();
+		var api = api(service, Set.of(PlatformRole.BMS_OPERATOR));
+		var command = token("valid-token");
+		command.addProperty("calibrationEventId", 42);
+		command.addProperty("expectedEventVersion", 7);
+
+		var result = invoke(api, CalibrationJsonApi.DELETE_DRAFT, command);
+		assertEquals(42, result.get("calibrationEventId").getAsLong());
+		assertEquals(42, service.deletedCommand.calibrationEventId());
+		assertEquals(7, service.deletedCommand.expectedEventVersion());
+	}
+
+	@Test
+	public void deleteDraftPropagatesStaleVersionAndNonDraftRejections() throws Exception {
+		var service = new CalibrationEventService();
+		var store = new DeleteDraftStore();
+		setField(service, "store", store);
+		var command = new DeleteDraftCommand(42, 7);
+
+		store.failure = new IllegalArgumentException("Calibration event version is stale");
+		var stale = assertThrows(IllegalArgumentException.class,
+				() -> service.deleteDraft(command, principal(PlatformRole.BMS_OPERATOR)));
+		assertEquals("Calibration event version is stale", stale.getMessage());
+		assertEquals(command, store.command);
+
+		store.failure = new IllegalArgumentException("Only a draft calibration event can be deleted");
+		var nonDraft = assertThrows(IllegalArgumentException.class,
+				() -> service.deleteDraft(command, principal(PlatformRole.BMS_OPERATOR)));
+		assertEquals("Only a draft calibration event can be deleted", nonDraft.getMessage());
+		assertEquals(command, store.command);
 	}
 
 	@Test
@@ -117,6 +156,7 @@ public class CalibrationJsonApiTest {
 		params.addProperty("dischargeVoltageFloorPolicy", "SPOOFED_FLOOR");
 		params.addProperty("workOrder", "SPOOFED-WORK-ORDER");
 		params.addProperty("supervisor", "spoofed supervisor");
+		params.addProperty("chargeCurrentLimitA", 37.5);
 
 		var result = invoke(api, CalibrationJsonApi.CREATE, params);
 		var command = service.command;
@@ -132,11 +172,13 @@ public class CalibrationJsonApiTest {
 		assertEquals(-3.3, command.configuration().floatTemperatureCoefficientMvPerCellC());
 		assertEquals(60, command.configuration().snapshotFreshnessSeconds());
 		assertEquals(1, command.configuration().mappingVersion());
+		assertEquals(37.5, command.configuration().chargeCurrentLimitA());
 		assertEquals(CalibrationEventConfiguration.DISCHARGE_VOLTAGE_FLOOR_POLICY,
 				command.configuration().dischargeVoltageFloorPolicy());
 		assertFalse(result.has("supervisor"));
 		assertFalse(result.has("workOrder"));
 		assertEquals(110, result.getAsJsonObject("configuration").get("cellCount").getAsInt());
+		assertEquals(37.5, result.getAsJsonObject("configuration").get("chargeCurrentLimitA").getAsDouble());
 	}
 
 	@Test
@@ -154,6 +196,11 @@ public class CalibrationJsonApiTest {
 		invoke(api, CalibrationJsonApi.CREATE, defaults);
 		assertEquals(-3.3, service.command.configuration().floatTemperatureCoefficientMvPerCellC());
 		assertEquals(-5.0, service.command.configuration().boostTemperatureCoefficientMvPerCellC());
+		assertEquals(40.0, service.command.configuration().chargeCurrentLimitA());
+
+		var invalidChargeLimit = createParams();
+		invalidChargeLimit.addProperty("chargeCurrentLimitA", 0);
+		assertRouteFailure(api, invalidChargeLimit, "chargeCurrentLimitA must be finite and positive");
 
 		var invalidCoefficient = createParams();
 		invalidCoefficient.addProperty("floatTemperatureCoefficientMvPerCellC", "not-a-number");
@@ -224,11 +271,61 @@ public class CalibrationJsonApiTest {
 		evidence.addProperty("calibrationEventId", 42);
 		evidence.addProperty("calibrationStageId", 7);
 		evidence.addProperty("expectedEventVersion", 10);
-		evidence.addProperty("evidenceType", "CHARGER_FLOAT_CONFIRMATION");
+		evidence.addProperty("evidenceType", "FLOAT_MODE_REVIEWED");
 		evidence.addProperty("status", "PASS");
 		evidence.add("numericValue", JsonNull.INSTANCE);
 		assertEquals(10, CalibrationJsonApi.evidenceCommand(evidence).expectedEventVersion());
 		assertNull(CalibrationJsonApi.evidenceCommand(evidence).numericValue());
+		evidence.addProperty("calibrationSampleId", 91);
+		assertEquals(91, CalibrationJsonApi.evidenceCommand(evidence).calibrationSampleId().longValue());
+
+		var process = new JsonObject();
+		process.addProperty("calibrationEventId", 42);
+		process.addProperty("calibrationStageId", 7);
+		process.addProperty("calibrationProcessId", 17);
+		process.addProperty("expectedEventVersion", 11);
+		assertEquals(17, CalibrationJsonApi.startProcessCommand(process).calibrationProcessId());
+		assertEquals(11, CalibrationJsonApi.startProcessCommand(process).expectedEventVersion());
+		process.addProperty("reason", "operator attempted bypass");
+		assertEquals("operator attempted bypass", CalibrationJsonApi.completeProcessCommand(process).reason());
+
+		var sampling = new JsonObject();
+		sampling.addProperty("calibrationEventId", 42);
+		sampling.addProperty("calibrationStageId", 7);
+		sampling.addProperty("expectedEventVersion", 12);
+		sampling.addProperty("dischargeSamplingIntervalMinutes", 10);
+		var samplingCommand = CalibrationJsonApi.configureDischargeSamplingCommand(sampling);
+		assertEquals(42, samplingCommand.calibrationEventId());
+		assertEquals(7, samplingCommand.calibrationStageId());
+		assertEquals(12, samplingCommand.expectedEventVersion());
+		assertEquals(10, samplingCommand.dischargeSamplingIntervalMinutes());
+		sampling.addProperty("dischargeSamplingIntervalMinutes", 0);
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationJsonApi.configureDischargeSamplingCommand(sampling));
+
+		var timeScale = new JsonObject();
+		timeScale.addProperty("calibrationEventId", 42);
+		timeScale.addProperty("calibrationStageId", 7);
+		timeScale.addProperty("expectedEventVersion", 12);
+		timeScale.addProperty("demoTimeScaleFactor", 60);
+		assertEquals(60, CalibrationJsonApi.configureDemoTimeScaleCommand(timeScale).demoTimeScaleFactor());
+		timeScale.addProperty("demoTimeScaleFactor", 1.5);
+		assertThrows(IllegalArgumentException.class, () -> CalibrationJsonApi.configureDemoTimeScaleCommand(timeScale));
+
+		var floatPolicy = new JsonObject();
+		floatPolicy.addProperty("calibrationEventId", 42);
+		floatPolicy.addProperty("calibrationStageId", 7);
+		floatPolicy.addProperty("expectedEventVersion", 12);
+		floatPolicy.addProperty("floatStableDurationMinutes", 30);
+		floatPolicy.addProperty("floatVoltageToleranceV", 0.5);
+		floatPolicy.addProperty("floatCurrentMinA", 0.0);
+		floatPolicy.addProperty("floatCurrentMaxA", 0.1);
+		var parsedFloatPolicy = CalibrationJsonApi.configureFloatStablePolicyCommand(floatPolicy);
+		assertEquals(30, parsedFloatPolicy.floatStableDurationMinutes());
+		assertEquals(0.1, parsedFloatPolicy.floatCurrentMaxA(), 0.000001);
+		floatPolicy.addProperty("floatCurrentMaxA", -0.1);
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationJsonApi.configureFloatStablePolicyCommand(floatPolicy));
 	}
 
 	@Test
@@ -263,7 +360,7 @@ public class CalibrationJsonApiTest {
 	@Test
 	public void sampleSerializesCurrentGenerationProvenanceCellsAndNullsExactly() {
 		var generation = UUID.fromString("17f1a20e-dbf1-45aa-98d6-d0deac6603be");
-		var sample = new Sample(11, 42, 7, generation, 412, Instant.parse("2026-08-13T10:00:00Z"),
+		var sample = new Sample(11, 42, 7, 17L, 2, generation, 412, Instant.parse("2026-08-13T10:00:00Z"),
 				"CUTOFF", "VALID", null, -19.8, 19.8, "NEGATIVE", 2L,
 				Instant.parse("2026-08-13T09:59:59Z"), "GOOD", 251.3, 125.65, 2.285, 27.0, 26.5, 300.0,
 				1.65, 198.4, 23.0, 1.014, 201.2, null, null, 99.2, 251.35, 266.75,
@@ -272,6 +369,8 @@ public class CalibrationJsonApiTest {
 						"RESISTANCE_ESTIMATE", "VALID", null)));
 		var json = CalibrationJsonApi.sample(sample);
 		assertEquals(generation.toString(), json.get("snapshotGeneration").getAsString());
+		assertEquals(17, json.get("calibrationProcessId").getAsLong());
+		assertEquals(2, json.get("processAttemptNumber").getAsInt());
 		assertEquals(412, json.get("snapshotSequence").getAsLong());
 		assertEquals(-19.8, json.get("rawCurrentA").getAsDouble());
 		assertEquals(19.8, json.get("domainCurrentA").getAsDouble());
@@ -308,7 +407,7 @@ public class CalibrationJsonApiTest {
 		var action = new AllowedAction(ActionCode.COMPLETE_WITH_GAPS, "Complete with gaps", ActionIntent.WARNING,
 				false, "CURRENT_STALE", false, true, List.of("MIDPOINT_VOLTAGE"));
 		return new EventDetail(event, configuration, null, List.of(), List.of("MIDPOINT_VOLTAGE"),
-				List.of(stage), List.of(action));
+				List.of(stage), List.of(), List.of(action));
 	}
 
 	private static JsonObject createParams() {
@@ -402,6 +501,7 @@ public class CalibrationJsonApiTest {
 		private CreateCommand command;
 		private AuthenticatedPrincipal sessionPrincipal;
 		private long startedWithVersion = -1;
+		private DeleteDraftCommand deletedCommand;
 
 		@Override
 		protected EventDetail createFromSynchronizedString(CreateCommand command) {
@@ -417,6 +517,24 @@ public class CalibrationJsonApiTest {
 			this.startedWithVersion = expectedEventVersion;
 			return monthlyDetail(true);
 		}
+
+		@Override
+		public DeletedEvent deleteDraft(DeleteDraftCommand command, AuthenticatedPrincipal principal) {
+			this.deletedCommand = command;
+			return new DeletedEvent(command.calibrationEventId());
+		}
+	}
+
+	private static final class DeleteDraftStore extends CalibrationEventStore {
+		private DeleteDraftCommand command;
+		private IllegalArgumentException failure;
+
+		@Override
+		public DeletedEvent deleteDraft(DeleteDraftCommand command) {
+			this.command = command;
+			if (this.failure != null) throw this.failure;
+			return new DeletedEvent(command.calibrationEventId());
+		}
 	}
 
 	private static EventDetail monthlyDetail(boolean active) {
@@ -426,7 +544,7 @@ public class CalibrationJsonApiTest {
 		var event = new EventSummary(42, STRING_ID, CalibrationEventType.MONTHLY_INSPECTION,
 				active ? EventStatus.ACTIVE : EventStatus.DRAFT, active ? 101L : null, active ? 1 : 0, 0,
 				ACTOR_ID, "Session Operator", Instant.parse("2026-08-14T00:00:00Z"), null, null, null, null);
-		if (!active) return new EventDetail(event, configuration, null, List.of(), List.of(), List.of(), List.of());
+		if (!active) return new EventDetail(event, configuration, null, List.of(), List.of(), List.of(), List.of(), List.of());
 		var types = CalibrationProcessDefinition.stages(CalibrationEventType.MONTHLY_INSPECTION);
 		var stages = java.util.stream.IntStream.range(0, types.size())
 				.mapToObj(index -> new Stage(101 + index, 42, index, types.get(index),
@@ -434,7 +552,7 @@ public class CalibrationJsonApiTest {
 						new JsonObject(), index == 0 ? Instant.parse("2026-08-14T00:01:00Z") : null, null, null,
 						null, null, null, null, List.of()))
 				.toList();
-		return new EventDetail(event, configuration, null, List.of(), List.of(), stages, List.of());
+		return new EventDetail(event, configuration, null, List.of(), List.of(), stages, List.of(), List.of());
 	}
 
 	private static final class FixedStrings extends StringManagementService {

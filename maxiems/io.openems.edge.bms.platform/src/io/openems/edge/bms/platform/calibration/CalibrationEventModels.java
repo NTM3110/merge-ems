@@ -22,6 +22,10 @@ public final class CalibrationEventModels {
 		NOT_STARTED, READY, ACTIVE, BLOCKED, REVALIDATION_REQUIRED, COMPLETED, SKIPPED, FAILED
 	}
 
+	public enum ProcessState {
+		NOT_STARTED, ACTIVE, BLOCKED, COMPLETED, FAILED
+	}
+
 	public enum ActionCode {
 		COMPLETE_STAGE, COMPLETE_WITH_GAPS, REVALIDATE_STAGE, SKIP_STAGE, FAIL_STAGE, ABORT_EVENT
 	}
@@ -50,19 +54,41 @@ public final class CalibrationEventModels {
 			String acceptedActor, Instant acceptedAt, List<String> acknowledgedGaps) {
 	}
 
+	public record Process(long id, long calibrationEventId, long calibrationStageId, int order, String type,
+			int attemptNumber, ProcessState state, String samplingPolicy, JsonElement properties, Instant startedAt,
+			Instant completedAt) {
+	}
+
 	public record EventDetail(EventSummary event, CalibrationEventConfiguration configuration,
 			Long referenceCalibrationEventId, List<String> blockers,
-			List<String> missingEvidence, List<Stage> stages, List<AllowedAction> allowedActions) {
+			List<String> missingEvidence, List<Stage> stages, List<Process> processes, List<AllowedAction> allowedActions) {
 		public EventDetail {
 			blockers = List.copyOf(blockers);
 			missingEvidence = List.copyOf(missingEvidence);
 			stages = List.copyOf(stages);
+			processes = List.copyOf(processes);
 			allowedActions = List.copyOf(allowedActions);
 		}
 	}
 
+	public record StartProcessCommand(long calibrationEventId, long calibrationStageId, long calibrationProcessId,
+			long expectedEventVersion) {
+	}
+
+	public record CompleteProcessCommand(long calibrationEventId, long calibrationStageId, long calibrationProcessId,
+			long expectedEventVersion, String reason) {
+	}
+
 	public record CreateCommand(UUID stringId, CalibrationEventConfiguration configuration,
 			Long referenceCalibrationEventId, AuthenticatedPrincipal actor) {
+	}
+
+	/** Versioned command to permanently remove an unstarted draft aggregate. */
+	public record DeleteDraftCommand(long calibrationEventId, long expectedEventVersion) {
+	}
+
+	/** Minimal success projection after a draft aggregate has been removed. */
+	public record DeletedEvent(long calibrationEventId) {
 	}
 
 	public record ExecuteActionCommand(long calibrationEventId, long calibrationStageId, ActionCode actionCode,
@@ -76,10 +102,38 @@ public final class CalibrationEventModels {
 			String reason) {
 	}
 
+	/** Versioned, Prerequisites-only setting for an Initial Baseline Modbus demo. */
+	public record ConfigureDemoTimeScaleCommand(long calibrationEventId, long calibrationStageId,
+			long expectedEventVersion, int demoTimeScaleFactor) {
+	}
+
+	/** Versioned discharge sample persistence cadence expressed in calibration minutes. */
+	public record ConfigureDischargeSamplingCommand(long calibrationEventId, long calibrationStageId,
+			long expectedEventVersion, int dischargeSamplingIntervalMinutes) {
+	}
+
+	/**
+	 * Versioned Float-window policy selected before Initial Baseline charge starts.
+	 * The equipment configuration remains immutable; this policy is persisted on
+	 * the affected charge processes so the worker can audit the exact policy used.
+	 */
+	public record ConfigureFloatStablePolicyCommand(long calibrationEventId, long calibrationStageId,
+			long expectedEventVersion, int floatStableDurationMinutes, double floatVoltageToleranceV,
+			double floatCurrentMinA, double floatCurrentMaxA) {
+	}
+
 	public record ManualEvidenceCommand(long calibrationEventId, long calibrationStageId, long expectedEventVersion,
 			String evidenceType, String status, Double numericValue, String textValue, String unit,
 			String instrumentId, Double instrumentResolution, Double instrumentAccuracy,
-			String calibrationReference, String note, String externalReference) {
+			String calibrationReference, String note, String externalReference, Long calibrationSampleId) {
+		public ManualEvidenceCommand(long calibrationEventId, long calibrationStageId, long expectedEventVersion,
+				String evidenceType, String status, Double numericValue, String textValue, String unit,
+				String instrumentId, Double instrumentResolution, Double instrumentAccuracy,
+				String calibrationReference, String note, String externalReference) {
+			this(calibrationEventId, calibrationStageId, expectedEventVersion, evidenceType, status, numericValue,
+					textValue, unit, instrumentId, instrumentResolution, instrumentAccuracy, calibrationReference,
+					note, externalReference, null);
+		}
 	}
 
 	/** Append-only audit and report projections loaded with event detail. */
@@ -98,14 +152,16 @@ public final class CalibrationEventModels {
 	public record ManualEvidence(long id, long calibrationEventId, long calibrationStageId, String evidenceType,
 			String status, Double numericValue, String textValue, String unit, String instrumentId,
 			Double instrumentResolution, Double instrumentAccuracy, String calibrationReference, UUID actorId,
-			String actorName, String note, String externalReference, Instant recordedAt) {
+			String actorName, String note, String externalReference, Long calibrationSampleId, Instant recordedAt) {
 	}
 
 	public record Report(int reportSchemaVersion, JsonElement data, Instant generatedAt, UUID generatedBy,
 			String contentHash) {
 	}
 
-	public record Sample(long id, long calibrationEventId, long calibrationStageId, UUID snapshotGeneration,
+	public record Sample(long id, long calibrationEventId, long calibrationStageId, Long calibrationProcessId,
+			Integer processAttemptNumber,
+			UUID snapshotGeneration,
 			long snapshotSequence, Instant measurementTime, String persistenceReason, String quality,
 			String blockerReason, Double rawCurrentA, Double domainCurrentA, String currentDirection,
 			Long mappingVersion, Instant currentMeasuredAt, String currentQuality, Double stringVoltageV,
@@ -125,9 +181,10 @@ public final class CalibrationEventModels {
 	}
 
 	public record WorkerEvent(long eventId, long stageId, UUID stringId, String stringKey,
-			CalibrationEventConfiguration configuration, CalibrationStageType stageType, StageState stageState,
+			CalibrationEventConfiguration configuration, int demoTimeScaleFactor, CalibrationStageType stageType, StageState stageState,
 			JsonElement checkpoint, Long previousMonthlyEventId, Double previousMonthlyFloatCurrentA,
-			Long previousMonthlyMeasuredAt) {
+			Long previousMonthlyMeasuredAt, Long processId, Integer processAttemptNumber, ProcessState processState, String samplingPolicy,
+			JsonElement processProperties) {
 	}
 
 	public record SampleWrite(CalibrationMeasurement measurement, CalibrationStageEvaluation<?> evaluation,

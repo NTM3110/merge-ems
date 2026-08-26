@@ -18,6 +18,23 @@ import io.openems.edge.bms.platform.discharge.DischargeCurrentDirection;
 public class DischargeStageMonitorTest {
 
 	@Test
+	public void demoTimeScaleMakesTenWallClockMinutesIntegrateAsTenDischargeHours() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var monitor = new DischargeStageMonitor();
+		CalibrationStageEvaluation<DischargeStageMonitor.Checkpoint> evaluation = null;
+		for (int sample = 0; sample <= 60; sample++) {
+			long measurementTime = CalibrationTestFixtures.BASE_TIME + sample * 10_000L;
+			evaluation = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+					CalibrationTestFixtures.measurement(configuration, sample + 1, measurementTime, 10.0, 25.0,
+							2.0, 2.0, 2.0),
+					evaluation == null ? null : evaluation.checkpoint(), measurementTime,
+					CalibrationDemoTimeScale.DEMO_MINUTE_PER_SECOND);
+		}
+		assertEquals(10.0 / 6.0, evaluation.checkpoint().lastDeltaAh(), 0.000001);
+		assertEquals(100.0, evaluation.checkpoint().rawUsedAh(), 0.000001);
+	}
+
+	@Test
 	public void integratesOnceAndRejectsDuplicateRegressedStaleAndMissingCells() {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var monitor = new DischargeStageMonitor();
@@ -26,10 +43,10 @@ public class DischargeStageMonitorTest {
 				CalibrationTestFixtures.measurement(configuration, 10, firstTime, 10.0, 25.0, 2.0, 2.0, 2.0), null,
 				firstTime);
 		var second = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
-				CalibrationTestFixtures.measurement(configuration, 11, firstTime + 30_000, 10.0, 25.0, 2.0, 2.0,
+				CalibrationTestFixtures.measurement(configuration, 11, firstTime + 10_000, 10.0, 25.0, 2.0, 2.0,
 						2.0),
-				first.checkpoint(), firstTime + 30_000);
-		assertEquals(10.0 / 120.0, second.checkpoint().rawUsedAh(), 0.000001);
+				first.checkpoint(), firstTime + 10_000);
+		assertEquals(10.0 / 360.0, second.checkpoint().rawUsedAh(), 0.000001);
 
 		var duplicate = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
 				CalibrationTestFixtures.measurement(configuration, 11, firstTime + 40_000, 10.0, 25.0, 2.0, 2.0,
@@ -46,7 +63,7 @@ public class DischargeStageMonitorTest {
 
 		var stale = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
 				CalibrationTestFixtures.measurement(configuration, 12, firstTime, 10.0, 25.0, 2.0, 2.0, 2.0),
-				second.checkpoint(), firstTime + 60_000);
+				second.checkpoint(), firstTime + 60_001);
 		assertTrue(stale.blockers().contains(CalibrationBlocker.SNAPSHOT_STALE));
 
 		var missingCell = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
@@ -54,6 +71,7 @@ public class DischargeStageMonitorTest {
 				second.checkpoint(), firstTime + 40_000);
 		assertTrue(missingCell.blockers().contains(CalibrationBlocker.CELL_DATA_INCOMPLETE));
 	}
+
 
 	@Test
 	public void acceptsNewGenerationWithMonotonicSourceTime() {
@@ -64,10 +82,10 @@ public class DischargeStageMonitorTest {
 						2.0, 2.0, 2.0),
 				null, CalibrationTestFixtures.BASE_TIME);
 		var restarted = CalibrationTestFixtures.measurement(configuration, UUID.randomUUID(), 1,
-				CalibrationTestFixtures.BASE_TIME + 30_000, 12.0, 25.0, BmsStringSnapshot.CurrentQuality.FRESH, null,
+				CalibrationTestFixtures.BASE_TIME + 10_000, 12.0, 25.0, BmsStringSnapshot.CurrentQuality.FRESH, null,
 				2.0, 2.0, 2.0);
 		var evaluation = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE, restarted,
-				first.checkpoint(), CalibrationTestFixtures.BASE_TIME + 30_000);
+				first.checkpoint(), CalibrationTestFixtures.BASE_TIME + 10_000);
 		assertTrue(evaluation.blockers().isEmpty());
 		assertEquals(0.0, evaluation.checkpoint().rawUsedAh(), 0.0);
 	}
@@ -81,9 +99,9 @@ public class DischargeStageMonitorTest {
 						2.0, 2.0),
 				null, CalibrationTestFixtures.BASE_TIME);
 		var cutoff = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
-				CalibrationTestFixtures.measurement(configuration, 2, CalibrationTestFixtures.BASE_TIME + 30_000, 10.0,
+				CalibrationTestFixtures.measurement(configuration, 2, CalibrationTestFixtures.BASE_TIME + 10_000, 10.0,
 						30.0, 1.84, 1.83, 1.83),
-				first.checkpoint(), CalibrationTestFixtures.BASE_TIME + 30_000);
+				first.checkpoint(), CalibrationTestFixtures.BASE_TIME + 10_000);
 		assertEquals(Recommendation.READY_TO_COMPLETE, cutoff.recommendation());
 		assertEquals(EndpointType.CUTOFF, cutoff.checkpoint().endpoint().type());
 		assertEquals(Integer.valueOf(2), cutoff.checkpoint().endpoint().cellId());
@@ -103,13 +121,13 @@ public class DischargeStageMonitorTest {
 		var configuration = CalibrationTestFixtures.periodic(DischargeCurrentDirection.POSITIVE, 35.0);
 		var monitor = new DischargeStageMonitor();
 		var first = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
-				CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME, 4_200.0, 25.0,
+				CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME, 12_600.0, 25.0,
 						2.0, 2.0, 2.0),
 				null, CalibrationTestFixtures.BASE_TIME);
 		var endpoint = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
-				CalibrationTestFixtures.measurement(configuration, 2, CalibrationTestFixtures.BASE_TIME + 30_000,
-						4_200.0, 25.0, 2.0, 2.0, 2.0),
-				first.checkpoint(), CalibrationTestFixtures.BASE_TIME + 30_000);
+				CalibrationTestFixtures.measurement(configuration, 2, CalibrationTestFixtures.BASE_TIME + 10_000,
+						12_600.0, 25.0, 2.0, 2.0, 2.0),
+				first.checkpoint(), CalibrationTestFixtures.BASE_TIME + 10_000);
 		assertEquals(EndpointType.TARGET_DOD, endpoint.checkpoint().endpoint().type());
 		assertEquals(CapacityResultMethod.PARTIAL_DOD_COMPARISON,
 				endpoint.checkpoint().endpoint().resultMethod());

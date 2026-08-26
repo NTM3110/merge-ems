@@ -13,19 +13,32 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 		int sampleIntervalSeconds, int snapshotFreshnessSeconds, DischargeMethod dischargeMethod,
 		DischargeEndpointMode dischargeEndpointMode, Double targetDodPercent, double initialFloatCurrentLimitA,
 		double periodicFloatCurrentLimitA, double floatOvercurrentReferenceA,
-		String dischargeVoltageFloorPolicy) {
+		String dischargeVoltageFloorPolicy, int floatStableDurationMinutes,
+		double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA,
+		double chargeCurrentLimitA) {
 
 	public static final long CURRENT_MAPPING_VERSION = 1L;
 	public static final double DEFAULT_FLOAT_TEMPERATURE_COEFFICIENT_MV_PER_CELL_C = -3.3;
 	public static final double DEFAULT_BOOST_TEMPERATURE_COEFFICIENT_MV_PER_CELL_C = -5.0;
 	public static final double REFERENCE_TEMPERATURE_C = 25.0;
 	public static final double CURRENT_DEADBAND_A = 0.20;
-	public static final int SAMPLE_INTERVAL_SECONDS = 300;
+	/** Persist automatic calibration evidence at most once per ten seconds. */
+	public static final int SAMPLE_INTERVAL_SECONDS = 10;
 	public static final int SNAPSHOT_FRESHNESS_SECONDS = 60;
 	public static final double INITIAL_FLOAT_CURRENT_LIMIT_A = 0.100;
 	public static final double PERIODIC_FLOAT_CURRENT_LIMIT_A = 0.200;
 	public static final double FLOAT_OVERCURRENT_REFERENCE_A = 0.300;
 	public static final String DISCHARGE_VOLTAGE_FLOOR_POLICY = "MANUFACTURER_APPROVED_FLOOR_V1";
+	public static final int DEFAULT_FLOAT_STABLE_DURATION_MINUTES = 60;
+	public static final double DEFAULT_FLOAT_VOLTAGE_TOLERANCE_V = 1.0;
+	/** Default Float-stability current window for newly created events. */
+	public static final double DEFAULT_FLOAT_CURRENT_MIN_A = 0.0;
+	public static final double DEFAULT_FLOAT_CURRENT_MAX_A = 0.1;
+	/** Float-stability window used when reading a pre-window persisted configuration. */
+	public static final double LEGACY_FLOAT_CURRENT_MIN_A = 0.1;
+	public static final double LEGACY_FLOAT_CURRENT_MAX_A = 0.2;
+	/** Default charger safety limit: 20% of the string rated capacity. */
+	public static final double DEFAULT_CHARGE_CURRENT_LIMIT_CAPACITY_FRACTION = 0.20;
 
 	public CalibrationEventConfiguration {
 		Objects.requireNonNull(eventType, "eventType");
@@ -61,6 +74,16 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 			throw new IllegalArgumentException("floatOvercurrentReferenceA must exceed the periodic limit");
 		}
 		requireText(dischargeVoltageFloorPolicy, "dischargeVoltageFloorPolicy");
+		if (floatStableDurationMinutes <= 0) {
+			throw new IllegalArgumentException("floatStableDurationMinutes must be positive");
+		}
+		requirePositive(floatVoltageToleranceV, "floatVoltageToleranceV");
+		requireNonNegative(floatCurrentMinA, "floatCurrentMinA");
+		requireNonNegative(floatCurrentMaxA, "floatCurrentMaxA");
+		if (floatCurrentMinA > floatCurrentMaxA) {
+			throw new IllegalArgumentException("floatCurrentMinA must not exceed floatCurrentMaxA");
+		}
+		requirePositive(chargeCurrentLimitA, "chargeCurrentLimitA");
 
 		switch (eventType) {
 		case INITIAL_BASELINE -> {
@@ -94,9 +117,66 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 		}
 	}
 
+	/** Compatibility constructor for callers predating the charger safety limit. */
+	public CalibrationEventConfiguration(CalibrationEventType eventType, String stringKey, int cellCount,
+			double ratedCapacityAh, double capacityReferenceAh, Double referenceBaselineAh, double cutoffVoltagePerCell,
+			double floatVoltagePerCell, double boostVoltagePerCell, DischargeCurrentDirection currentDirection,
+			long mappingVersion, double floatTemperatureCoefficientMvPerCellC,
+			double boostTemperatureCoefficientMvPerCellC, double currentDeadbandA,
+			int sampleIntervalSeconds, int snapshotFreshnessSeconds, DischargeMethod dischargeMethod,
+			DischargeEndpointMode dischargeEndpointMode, Double targetDodPercent, double initialFloatCurrentLimitA,
+			double periodicFloatCurrentLimitA, double floatOvercurrentReferenceA,
+			String dischargeVoltageFloorPolicy, int floatStableDurationMinutes,
+			double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA) {
+		this(eventType, stringKey, cellCount, ratedCapacityAh, capacityReferenceAh, referenceBaselineAh,
+				cutoffVoltagePerCell, floatVoltagePerCell, boostVoltagePerCell, currentDirection, mappingVersion,
+				floatTemperatureCoefficientMvPerCellC, boostTemperatureCoefficientMvPerCellC, currentDeadbandA,
+				sampleIntervalSeconds, snapshotFreshnessSeconds, dischargeMethod, dischargeEndpointMode, targetDodPercent,
+				initialFloatCurrentLimitA, periodicFloatCurrentLimitA, floatOvercurrentReferenceA,
+				dischargeVoltageFloorPolicy, floatStableDurationMinutes, floatVoltageToleranceV, floatCurrentMinA,
+				floatCurrentMaxA, defaultChargeCurrentLimitA(ratedCapacityAh));
+	}
+
+	/** Compatibility constructor for persisted configuration call sites predating Float stability policy. */
+	public CalibrationEventConfiguration(CalibrationEventType eventType, String stringKey, int cellCount,
+			double ratedCapacityAh, double capacityReferenceAh, Double referenceBaselineAh, double cutoffVoltagePerCell,
+			double floatVoltagePerCell, double boostVoltagePerCell, DischargeCurrentDirection currentDirection,
+			long mappingVersion, double floatTemperatureCoefficientMvPerCellC,
+			double boostTemperatureCoefficientMvPerCellC, double currentDeadbandA,
+			int sampleIntervalSeconds, int snapshotFreshnessSeconds, DischargeMethod dischargeMethod,
+			DischargeEndpointMode dischargeEndpointMode, Double targetDodPercent, double initialFloatCurrentLimitA,
+			double periodicFloatCurrentLimitA, double floatOvercurrentReferenceA, String dischargeVoltageFloorPolicy) {
+		this(eventType, stringKey, cellCount, ratedCapacityAh, capacityReferenceAh, referenceBaselineAh,
+				cutoffVoltagePerCell, floatVoltagePerCell, boostVoltagePerCell, currentDirection, mappingVersion,
+				floatTemperatureCoefficientMvPerCellC, boostTemperatureCoefficientMvPerCellC, currentDeadbandA,
+				sampleIntervalSeconds, snapshotFreshnessSeconds, dischargeMethod, dischargeEndpointMode, targetDodPercent,
+				initialFloatCurrentLimitA, periodicFloatCurrentLimitA, floatOvercurrentReferenceA,
+				dischargeVoltageFloorPolicy, DEFAULT_FLOAT_STABLE_DURATION_MINUTES,
+				DEFAULT_FLOAT_VOLTAGE_TOLERANCE_V, DEFAULT_FLOAT_CURRENT_MIN_A, DEFAULT_FLOAT_CURRENT_MAX_A,
+				defaultChargeCurrentLimitA(ratedCapacityAh));
+	}
+
+	public static double defaultChargeCurrentLimitA(double ratedCapacityAh) {
+		requirePositive(ratedCapacityAh, "ratedCapacityAh");
+		return ratedCapacityAh * DEFAULT_CHARGE_CURRENT_LIMIT_CAPACITY_FRACTION;
+	}
+
 	public double floatCurrentLimitA() {
 		return this.eventType == CalibrationEventType.INITIAL_BASELINE ? this.initialFloatCurrentLimitA
 				: this.periodicFloatCurrentLimitA;
+	}
+
+	/** Returns an event-equivalent configuration with an audited Float-window override. */
+	public CalibrationEventConfiguration withFloatStablePolicy(int durationMinutes, double voltageToleranceV,
+			double currentMinA, double currentMaxA) {
+		return new CalibrationEventConfiguration(this.eventType, this.stringKey, this.cellCount, this.ratedCapacityAh,
+				this.capacityReferenceAh, this.referenceBaselineAh, this.cutoffVoltagePerCell, this.floatVoltagePerCell,
+				this.boostVoltagePerCell, this.currentDirection, this.mappingVersion,
+				this.floatTemperatureCoefficientMvPerCellC, this.boostTemperatureCoefficientMvPerCellC,
+				this.currentDeadbandA, this.sampleIntervalSeconds, this.snapshotFreshnessSeconds, this.dischargeMethod,
+				this.dischargeEndpointMode, this.targetDodPercent, this.initialFloatCurrentLimitA,
+				this.periodicFloatCurrentLimitA, this.floatOvercurrentReferenceA, this.dischargeVoltageFloorPolicy,
+				durationMinutes, voltageToleranceV, currentMinA, currentMaxA, this.chargeCurrentLimitA);
 	}
 
 	private static void requireText(String value, String name) {

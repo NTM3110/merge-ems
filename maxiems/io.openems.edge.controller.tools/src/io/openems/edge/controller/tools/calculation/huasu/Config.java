@@ -15,6 +15,9 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
     @AttributeDefinition(name = "Is enabled?", description = "Is this Component enabled?")
     boolean enabled() default true;
 
+    @AttributeDefinition(name = "Snapshot interval", description = "Minimum seconds between published calculated snapshots")
+    int snapshotIntervalSeconds() default 2;
+
     @AttributeDefinition(name = "Number of cells to calculate")
     int numberOfCells() default 100;
 

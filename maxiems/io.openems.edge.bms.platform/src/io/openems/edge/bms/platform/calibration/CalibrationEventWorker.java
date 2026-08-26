@@ -85,17 +85,34 @@ public class CalibrationEventWorker {
 				new SampleWrite(measurement, evaluation, quality, blocker, evaluatedAtMillis));
 	}
 
-	private static CalibrationStageEvaluation<?> evaluate(WorkerEvent event, CalibrationMeasurement measurement,
+	static CalibrationStageEvaluation<?> evaluate(WorkerEvent event, CalibrationMeasurement measurement,
 			long nowMillis) {
+		var configuration = configurationForEvaluation(event);
+		/*
+		 * A Float target identifies the second process inside a charge stage. It is
+		 * not a monitor discriminator for every stage: persisted runtime properties
+		 * can contain values from an earlier worker version. In particular, a
+		 * PRE_DISCHARGE_FLOAT process must always be evaluated as cool-down, even if
+		 * an old JSON envelope happens to contain a Float target.
+		 */
+		if ((event.stageType() == CalibrationStageType.INITIAL_CHARGE
+				|| event.stageType() == CalibrationStageType.RECHARGE)
+				&& event.processState() != null && event.processProperties() != null && event.processProperties().isJsonObject()
+				&& event.processProperties().getAsJsonObject().has("floatTargetVoltageV")) {
+			return new FloatChargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
+					checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
+		}
 		return switch (event.stageType()) {
-		case INITIAL_CHARGE, RECHARGE -> new ChargeStageMonitor().evaluate(event.configuration(), event.stageType(),
+		case INITIAL_CHARGE, RECHARGE -> new ChargeStageMonitor().evaluate(configuration, event.stageType(),
 				measurement, checkpoint(event, ChargeStageMonitor.Checkpoint.class), nowMillis);
-		case PRE_DISCHARGE_FLOAT, POST_RECHARGE_FLOAT -> new FloatChargeStageMonitor().evaluate(event.configuration(),
-				event.stageType(), measurement, checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis);
-		case DISCHARGE -> new DischargeStageMonitor().evaluate(event.configuration(), event.stageType(), measurement,
-				checkpoint(event, DischargeStageMonitor.Checkpoint.class), nowMillis);
+		case PRE_DISCHARGE_FLOAT -> new CooldownStageMonitor().evaluate(configuration, event.stageType(), measurement,
+				checkpoint(event, CooldownStageMonitor.Checkpoint.class), nowMillis);
+		case POST_RECHARGE_FLOAT -> new FloatChargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
+				checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
+		case DISCHARGE -> new DischargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
+				checkpoint(event, DischargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
 		case PREREQUISITES, MONTHLY_INSPECTION, SIX_MONTH_INSPECTION, BASELINE_CAPTURE -> new InspectionStageMonitor()
-				.evaluate(event.configuration(), event.stageType(), measurement,
+				.evaluate(configuration, event.stageType(), measurement,
 						checkpoint(event, InspectionStageMonitor.Checkpoint.class), nowMillis,
 						event.previousMonthlyEventId(), event.previousMonthlyFloatCurrentA(),
 						event.previousMonthlyMeasuredAt());
@@ -103,10 +120,32 @@ public class CalibrationEventWorker {
 		};
 	}
 
+	/** Resolves the audited process-level Float policy without rewriting equipment configuration. */
+	static CalibrationEventConfiguration configurationForEvaluation(WorkerEvent event) {
+		if (event.processProperties() == null || !event.processProperties().isJsonObject()) return event.configuration();
+		var properties = event.processProperties().getAsJsonObject();
+		try {
+			if (!properties.has("floatStableDurationMinutes") || !properties.has("floatVoltageToleranceV")
+					|| !properties.has("floatCurrentMinA") || !properties.has("floatCurrentMaxA")) {
+				return event.configuration();
+			}
+			var duration = properties.get("floatStableDurationMinutes").getAsInt();
+			return event.configuration().withFloatStablePolicy(duration,
+					properties.get("floatVoltageToleranceV").getAsDouble(),
+					properties.get("floatCurrentMinA").getAsDouble(),
+					properties.get("floatCurrentMaxA").getAsDouble());
+		} catch (RuntimeException e) {
+			throw new IllegalArgumentException("Active process has an invalid Float stable policy", e);
+		}
+	}
+
 	private static <T> T checkpoint(WorkerEvent event, Class<T> type) {
-		if (event.checkpoint() == null || event.checkpoint().isJsonNull()
-				|| event.checkpoint().isJsonObject() && event.checkpoint().getAsJsonObject().isEmpty()) return null;
-		return GSON.fromJson(event.checkpoint(), type);
+		var properties = event.processProperties();
+		if (properties == null || properties.isJsonNull() || !properties.isJsonObject()) return null;
+		var checkpoint = properties.getAsJsonObject().get("checkpoint");
+		if (checkpoint == null || checkpoint.isJsonNull()
+				|| checkpoint.isJsonObject() && checkpoint.getAsJsonObject().isEmpty()) return null;
+		return GSON.fromJson(checkpoint, type);
 	}
 
 	private static boolean hasAutomaticMonitor(CalibrationStageType stageType) {

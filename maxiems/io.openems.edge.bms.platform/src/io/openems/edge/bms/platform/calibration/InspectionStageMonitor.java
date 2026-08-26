@@ -35,6 +35,11 @@ public final class InspectionStageMonitor implements CalibrationStageMonitor<Ins
 				&& !blockers.contains(CalibrationBlocker.CELL_DATA_INCOMPLETE)) {
 			blockers.add(CalibrationBlocker.CELL_DATA_INCOMPLETE);
 		}
+		if (stageType == CalibrationStageType.BASELINE_CAPTURE && measurement != null
+				&& baselineStringDataIncomplete(measurement)
+				&& !blockers.contains(CalibrationBlocker.CELL_DATA_INCOMPLETE)) {
+			blockers.add(CalibrationBlocker.CELL_DATA_INCOMPLETE);
+		}
 		if (measurement != null && checkpoint != null) {
 			var ordering = CalibrationMeasurementSequence.validate(measurement, checkpoint.snapshotGeneration(),
 					checkpoint.snapshotSequence(), checkpoint.lastMeasurementTime());
@@ -98,8 +103,10 @@ public final class InspectionStageMonitor implements CalibrationStageMonitor<Ins
 		if (Boolean.FALSE.equals(ambientTemperaturePass)) {
 			resultBlockers.add(CalibrationBlocker.AMBIENT_TEMPERATURE_HIGH);
 		}
+		var persistenceReason = stageType == CalibrationStageType.BASELINE_CAPTURE
+				? PersistenceReason.FINAL_SNAPSHOT : PersistenceReason.PERIODIC_SAMPLE;
 		return new CalibrationStageEvaluation<>(updated, resultBlockers, List.of(),
-				List.of(PersistenceReason.PERIODIC_SAMPLE),
+				List.of(persistenceReason),
 				resultBlockers.isEmpty() ? Recommendation.READY_TO_COMPLETE : Recommendation.BLOCKED);
 	}
 
@@ -126,6 +133,17 @@ public final class InspectionStageMonitor implements CalibrationStageMonitor<Ins
 			return true;
 		}
 		return false;
+	}
+
+	private static boolean baselineStringDataIncomplete(CalibrationMeasurement measurement) {
+		return !finite(measurement.ambientTemperatureC()) || !finite(measurement.stringVoltageV())
+				|| !finite(measurement.midpointVoltageV()) || !finite(measurement.averageVoltageV())
+				|| !finite(measurement.averageTemperatureC()) || !finite(measurement.averageResistanceUohm())
+				|| !finite(measurement.stringSocPct()) || !finite(measurement.stringSohPct());
+	}
+
+	private static boolean finite(Double value) {
+		return value != null && Double.isFinite(value);
 	}
 
 	public record Checkpoint(TemperatureTargets targets, Double stringVoltageV, Double stringSocPct,

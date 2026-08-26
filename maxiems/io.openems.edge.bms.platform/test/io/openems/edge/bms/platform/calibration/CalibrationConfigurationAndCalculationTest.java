@@ -52,6 +52,13 @@ public class CalibrationConfigurationAndCalculationTest {
 	}
 
 	@Test
+	public void newConfigurationDefaultsToZeroThroughPointOneAmpereFloatWindow() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		assertEquals(0.0, configuration.floatCurrentMinA(), 0.000001);
+		assertEquals(0.1, configuration.floatCurrentMaxA(), 0.000001);
+	}
+
+	@Test
 	public void calculatesTemperatureTargetsAndDoesNotExtrapolateKc() {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var targets = CalibrationCalculations.temperatureTargets(configuration, 30.0);

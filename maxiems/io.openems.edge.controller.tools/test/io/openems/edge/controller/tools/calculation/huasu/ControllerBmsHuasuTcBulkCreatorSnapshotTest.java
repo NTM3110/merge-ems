@@ -1,8 +1,10 @@
 package io.openems.edge.controller.tools.calculation.huasu;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Field;
 import java.time.ZoneId;
@@ -15,6 +17,13 @@ import io.openems.edge.bms.core.calculation.BmsStringSnapshot;
 import io.openems.edge.common.channel.value.Value;
 
 public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
+
+	@Test
+	public void scheduledCalculationUsesConfiguredTwoSecondSnapshotInterval() {
+		assertTrue(ControllerBmsHuasuTcBulkCreatorImpl.shouldRunScheduledCalculation(0, 1_000, 2));
+		assertFalse(ControllerBmsHuasuTcBulkCreatorImpl.shouldRunScheduledCalculation(1_000, 2_999, 2));
+		assertTrue(ControllerBmsHuasuTcBulkCreatorImpl.shouldRunScheduledCalculation(1_000, 3_000, 2));
+	}
 
 	@Test
 	public void resetStartsNewGenerationAndSequence() throws Exception {

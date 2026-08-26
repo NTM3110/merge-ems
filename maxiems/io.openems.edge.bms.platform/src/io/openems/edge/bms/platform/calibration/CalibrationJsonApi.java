@@ -25,16 +25,23 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventConfiguration.Di
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ActionCode;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAction;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CellSample;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSamplingCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventHistory;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventSummary;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ExecuteActionCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ManualEvidence;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ManualEvidenceCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Process;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Report;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Sample;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.RedoStageCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Stage;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.StartProcessCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Transition;
 import io.openems.edge.bms.platform.discharge.DischargeCurrentDirection;
 import io.openems.edge.common.jsonapi.JsonApi;
@@ -48,6 +55,12 @@ public class CalibrationJsonApi implements JsonApi {
 	public static final String GET = "bms.calibration.get";
 	public static final String CREATE = "bms.calibration.create";
 	public static final String START = "bms.calibration.start";
+	public static final String DELETE_DRAFT = "bms.calibration.deleteDraft";
+	public static final String START_PROCESS = "bms.calibration.startProcess";
+	public static final String COMPLETE_PROCESS = "bms.calibration.completeProcess";
+	public static final String CONFIGURE_DEMO_TIME_SCALE = "bms.calibration.configureDemoTimeScale";
+	public static final String CONFIGURE_DISCHARGE_SAMPLING = "bms.calibration.configureDischargeSampling";
+	public static final String CONFIGURE_FLOAT_STABLE_POLICY = "bms.calibration.configureFloatStablePolicy";
 	public static final String APPEND_EVIDENCE = "bms.calibration.appendEvidence";
 	public static final String EXECUTE_STAGE_ACTION = "bms.calibration.executeStageAction";
 	public static final String REDO_STAGE = "bms.calibration.redoStage";
@@ -95,6 +108,44 @@ public class CalibrationJsonApi implements JsonApi {
 					requiredLong(params, "calibrationEventId"), requiredLong(params, "expectedEventVersion"),
 					principal)));
 		});
+		builder.handleRequest(DELETE_DRAFT, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			var deleted = this.service.deleteDraft(deleteDraftCommand(params), principal);
+			var result = new JsonObject();
+			result.addProperty("calibrationEventId", deleted.calibrationEventId());
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
+		});
+		builder.handleRequest(START_PROCESS, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(this.service.startProcess(
+					startProcessCommand(params), principal)));
+		});
+		builder.handleRequest(COMPLETE_PROCESS, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(this.service.completeProcess(
+					completeProcessCommand(params), principal)));
+		});
+		builder.handleRequest(CONFIGURE_DEMO_TIME_SCALE, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(this.service.configureDemoTimeScale(
+					configureDemoTimeScaleCommand(params), principal)));
+		});
+		builder.handleRequest(CONFIGURE_DISCHARGE_SAMPLING, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+					detail(this.service.configureDischargeSampling(configureDischargeSamplingCommand(params), principal)));
+		});
+		builder.handleRequest(CONFIGURE_FLOAT_STABLE_POLICY, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
+					detail(this.service.configureFloatStablePolicy(configureFloatStablePolicyCommand(params), principal)));
+		});
 		builder.handleRequest(APPEND_EVIDENCE, call -> {
 			var params = call.getRequest().getParams();
 			var principal = authenticate(params);
@@ -137,14 +188,17 @@ public class CalibrationJsonApi implements JsonApi {
 		var dischargeMethod = nullableEnum(params, "dischargeMethod", DischargeMethod.class);
 		var endpointMode = nullableEnum(params, "dischargeEndpointMode", DischargeEndpointMode.class);
 		var targetDod = optionalNumber(params, "targetDodPercent");
-		if (eventType == CalibrationEventType.MONTHLY_INSPECTION
-				|| eventType == CalibrationEventType.SIX_MONTH_INSPECTION) {
-			if (dischargeMethod != null || endpointMode != null || targetDod != null) {
+		var chargeCurrentLimitA = optionalNumber(params, "chargeCurrentLimitA");
+		if (eventType == CalibrationEventType.MONTHLY_INSPECTION) {
+			if (dischargeMethod != null || endpointMode != null || targetDod != null || chargeCurrentLimitA != null) {
 				throw new IllegalArgumentException("Inspection events must omit discharge plan fields");
 			}
 		} else {
 			if (dischargeMethod == null) throw new IllegalArgumentException("Missing dischargeMethod");
 			if (endpointMode == null) throw new IllegalArgumentException("Missing dischargeEndpointMode");
+			if (eventType != CalibrationEventType.INITIAL_BASELINE && chargeCurrentLimitA != null) {
+				throw new IllegalArgumentException("chargeCurrentLimitA is supported only for Initial Baseline");
+			}
 		}
 		return this.service.create(requiredInt(params, "stringIndex"), eventType,
 				DischargeCurrentDirection.parse(requiredString(params, "currentDirection")),
@@ -153,7 +207,18 @@ public class CalibrationJsonApi implements JsonApi {
 				number(params, "boostTemperatureCoefficientMvPerCellC",
 						CalibrationEventConfiguration.DEFAULT_BOOST_TEMPERATURE_COEFFICIENT_MV_PER_CELL_C),
 				dischargeMethod, endpointMode, targetDod, optionalLong(params, "referenceCalibrationEventId"),
-				principal);
+				principal, requiredPositiveIntOrDefault(params, "floatStableDurationMinutes",
+						CalibrationEventConfiguration.DEFAULT_FLOAT_STABLE_DURATION_MINUTES),
+				number(params, "floatVoltageToleranceV",
+						CalibrationEventConfiguration.DEFAULT_FLOAT_VOLTAGE_TOLERANCE_V),
+				number(params, "floatCurrentMinA", CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MIN_A),
+				number(params, "floatCurrentMaxA", CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MAX_A),
+				chargeCurrentLimitA);
+	}
+
+	static DeleteDraftCommand deleteDraftCommand(JsonObject params) {
+		return new DeleteDraftCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "expectedEventVersion"));
 	}
 
 	private static void rejectFixedCalculationPolicy(JsonObject params) {
@@ -187,6 +252,39 @@ public class CalibrationJsonApi implements JsonApi {
 				requiredString(params, "reason"));
 	}
 
+	static StartProcessCommand startProcessCommand(JsonObject params) {
+		return new StartProcessCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "calibrationProcessId"),
+				requiredLong(params, "expectedEventVersion"));
+	}
+
+	static CompleteProcessCommand completeProcessCommand(JsonObject params) {
+		return new CompleteProcessCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "calibrationProcessId"),
+				requiredLong(params, "expectedEventVersion"), optionalString(params, "reason"));
+	}
+
+	static ConfigureDemoTimeScaleCommand configureDemoTimeScaleCommand(JsonObject params) {
+		return new ConfigureDemoTimeScaleCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
+				requiredInt(params, "demoTimeScaleFactor"));
+	}
+
+	static ConfigureDischargeSamplingCommand configureDischargeSamplingCommand(JsonObject params) {
+		return new ConfigureDischargeSamplingCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
+				requiredPositiveInt(params, "dischargeSamplingIntervalMinutes"));
+	}
+
+	static ConfigureFloatStablePolicyCommand configureFloatStablePolicyCommand(JsonObject params) {
+		return new ConfigureFloatStablePolicyCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
+				requiredPositiveInt(params, "floatStableDurationMinutes"),
+				requiredPositiveNumber(params, "floatVoltageToleranceV"),
+				requiredNonNegativeNumber(params, "floatCurrentMinA"),
+				requiredNonNegativeNumber(params, "floatCurrentMaxA"));
+	}
+
 	static ManualEvidenceCommand evidenceCommand(JsonObject params) {
 		return new ManualEvidenceCommand(requiredLong(params, "calibrationEventId"),
 				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
@@ -195,7 +293,7 @@ public class CalibrationJsonApi implements JsonApi {
 				optionalString(params, "unit"), optionalString(params, "instrumentId"),
 				optionalNumber(params, "instrumentResolution"), optionalNumber(params, "instrumentAccuracy"),
 				optionalString(params, "calibrationReference"), optionalString(params, "note"),
-				optionalString(params, "externalReference"));
+				optionalString(params, "externalReference"), optionalLong(params, "calibrationSampleId"));
 	}
 
 	static JsonObject detail(EventDetail value) {
@@ -207,9 +305,28 @@ public class CalibrationJsonApi implements JsonApi {
 		var stages = new JsonArray();
 		value.stages().forEach(stage -> stages.add(stage(stage)));
 		json.add("stages", stages);
+		var processes = new JsonArray();
+		value.processes().forEach(process -> processes.add(process(process)));
+		json.add("processes", processes);
 		var actions = new JsonArray();
 		value.allowedActions().forEach(action -> actions.add(action(action)));
 		json.add("allowedActions", actions);
+		return json;
+	}
+
+	private static JsonObject process(Process value) {
+		var json = new JsonObject();
+		json.addProperty("calibrationProcessId", value.id());
+		json.addProperty("calibrationEventId", value.calibrationEventId());
+		json.addProperty("calibrationStageId", value.calibrationStageId());
+		json.addProperty("order", value.order());
+		json.addProperty("type", value.type());
+		json.addProperty("attemptNumber", value.attemptNumber());
+		json.addProperty("state", value.state().name());
+		json.addProperty("samplingPolicy", value.samplingPolicy());
+		json.add("properties", copyOrNull(value.properties()));
+		add(json, "startedAt", value.startedAt());
+		add(json, "completedAt", value.completedAt());
 		return json;
 	}
 
@@ -259,6 +376,11 @@ public class CalibrationJsonApi implements JsonApi {
 		json.addProperty("periodicFloatCurrentLimitA", value.periodicFloatCurrentLimitA());
 		json.addProperty("floatOvercurrentReferenceA", value.floatOvercurrentReferenceA());
 		json.addProperty("dischargeVoltageFloorPolicy", value.dischargeVoltageFloorPolicy());
+		json.addProperty("floatStableDurationMinutes", value.floatStableDurationMinutes());
+		json.addProperty("floatVoltageToleranceV", value.floatVoltageToleranceV());
+		json.addProperty("floatCurrentMinA", value.floatCurrentMinA());
+		json.addProperty("floatCurrentMaxA", value.floatCurrentMaxA());
+		json.addProperty("chargeCurrentLimitA", value.chargeCurrentLimitA());
 		return json;
 	}
 
@@ -345,6 +467,7 @@ public class CalibrationJsonApi implements JsonApi {
 		add(json, "actorName", value.actorName());
 		add(json, "note", value.note());
 		add(json, "externalReference", value.externalReference());
+		add(json, "calibrationSampleId", value.calibrationSampleId());
 		add(json, "recordedAt", value.recordedAt());
 		return json;
 	}
@@ -364,6 +487,8 @@ public class CalibrationJsonApi implements JsonApi {
 		json.addProperty("sampleId", value.id());
 		json.addProperty("calibrationEventId", value.calibrationEventId());
 		json.addProperty("calibrationStageId", value.calibrationStageId());
+		add(json, "calibrationProcessId", value.calibrationProcessId());
+		add(json, "processAttemptNumber", value.processAttemptNumber());
 		json.addProperty("snapshotGeneration", value.snapshotGeneration().toString());
 		json.addProperty("snapshotSequence", value.snapshotSequence());
 		add(json, "measurementTime", value.measurementTime());
@@ -467,6 +592,19 @@ public class CalibrationJsonApi implements JsonApi {
 		return (int) value;
 	}
 
+	private static int requiredPositiveIntOrDefault(JsonObject params, String key, int fallback) {
+		if (params == null || !params.has(key) || params.get(key).isJsonNull()) return fallback;
+		var value = requiredInt(params, key);
+		if (value <= 0) throw new IllegalArgumentException(key + " must be positive");
+		return value;
+	}
+
+	private static int requiredPositiveInt(JsonObject params, String key) {
+		var value = requiredInt(params, key);
+		if (value <= 0) throw new IllegalArgumentException(key + " must be positive");
+		return value;
+	}
+
 	private static Integer optionalInt(JsonObject params, String key) {
 		if (params == null || !params.has(key) || params.get(key).isJsonNull()) return null;
 		return requiredInt(params, key);
@@ -484,6 +622,18 @@ public class CalibrationJsonApi implements JsonApi {
 		} catch (NumberFormatException e) {
 			throw new IllegalArgumentException(key + " must be a finite number", e);
 		}
+	}
+
+	private static double requiredPositiveNumber(JsonObject params, String key) {
+		var value = requiredNumber(params, key);
+		if (value <= 0) throw new IllegalArgumentException(key + " must be positive");
+		return value;
+	}
+
+	private static double requiredNonNegativeNumber(JsonObject params, String key) {
+		var value = requiredNumber(params, key);
+		if (value < 0) throw new IllegalArgumentException(key + " must be non-negative");
+		return value;
 	}
 
 	private static double number(JsonObject params, String key, double fallback) {

@@ -17,6 +17,19 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 	@Override
 	public CalibrationStageEvaluation<Checkpoint> evaluate(CalibrationEventConfiguration configuration,
 			CalibrationStageType stageType, CalibrationMeasurement measurement, Checkpoint checkpoint, long nowMillis) {
+		return evaluate(configuration, stageType, measurement, checkpoint, nowMillis,
+				CalibrationDemoTimeScale.REAL_TIME);
+	}
+
+	/**
+	 * Evaluates a discharge sample using the event-owned demo factor only for Ah
+	 * elapsed-time integration. Validation and timestamp/order safeguards always
+	 * remain wall-clock based.
+	 */
+	public CalibrationStageEvaluation<Checkpoint> evaluate(CalibrationEventConfiguration configuration,
+			CalibrationStageType stageType, CalibrationMeasurement measurement, Checkpoint checkpoint, long nowMillis,
+			int demoTimeScaleFactor) {
+		CalibrationDemoTimeScale.requireSupported(demoTimeScaleFactor);
 		if (stageType != CalibrationStageType.DISCHARGE) {
 			throw new IllegalArgumentException("DischargeStageMonitor does not support " + stageType);
 		}
@@ -46,7 +59,10 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		// first accepted sample in that generation is an anchor only: integrating
 		// from the previous generation would count the restart/revalidation gap.
 		if (checkpoint != null && measurement.snapshotGeneration().equals(checkpoint.snapshotGeneration())) {
-			double elapsedHours = (measurement.currentMeasuredAt() - checkpoint.lastCurrentMeasuredAt()) / 3_600_000.0;
+			long wallClockElapsedMillis = measurement.currentMeasuredAt() - checkpoint.lastCurrentMeasuredAt();
+			long elapsedMillis = CalibrationDemoTimeScale.scaledElapsedMillis(wallClockElapsedMillis,
+					demoTimeScaleFactor);
+			double elapsedHours = elapsedMillis / 3_600_000.0;
 			// Trapezoidal integration uses both fresh endpoint samples rather than
 			// assuming the latest current held for the complete preceding interval.
 			deltaAh = (Math.max(0.0, checkpoint.lastDomainCurrentA())

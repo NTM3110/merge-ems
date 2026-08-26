@@ -20,6 +20,8 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDeta
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventStatus;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventSummary;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ExecuteActionCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Process;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ProcessState;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Stage;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.StageState;
 
@@ -38,16 +40,14 @@ public class CalibrationActionPolicyTest {
 	@Test
 	public void blocksNormalCompletionAndRequiresExactGapAcknowledgement() {
 		var gap = CalibrationActionPolicy.derive(detail(CalibrationStageType.BASELINE_CAPTURE, EventStatus.ACTIVE,
-				StageState.ACTIVE, null, List.of(), List.of("MIDPOINT_VOLTAGE")));
+				StageState.ACTIVE, null, List.of(), List.of("VOC_BASELINE_CONFIRMATION")));
 		assertFalse(find(gap, ActionCode.COMPLETE_STAGE).enabled());
-		assertTrue(find(gap, ActionCode.COMPLETE_WITH_GAPS).enabled());
-		assertEquals(List.of("MIDPOINT_VOLTAGE"),
-				find(gap, ActionCode.COMPLETE_WITH_GAPS).acknowledgementItems());
+		assertFalse(find(gap, ActionCode.COMPLETE_WITH_GAPS).enabled());
 
 		var blocked = CalibrationActionPolicy.derive(detail(CalibrationStageType.BASELINE_CAPTURE, EventStatus.BLOCKED,
-				StageState.BLOCKED, "CURRENT_STALE", List.of("CURRENT_STALE"), List.of("MIDPOINT_VOLTAGE")));
-		assertFalse(find(blocked, ActionCode.COMPLETE_WITH_GAPS).enabled());
-		assertTrue(find(blocked, ActionCode.COMPLETE_WITH_GAPS).disabledReason().contains("CURRENT_STALE"));
+				StageState.BLOCKED, "CURRENT_STALE", List.of("CURRENT_STALE"), List.of("VOC_BASELINE_CONFIRMATION")));
+		assertFalse(find(blocked, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(blocked, ActionCode.COMPLETE_STAGE).disabledReason().contains("CURRENT_STALE"));
 	}
 
 	@Test
@@ -73,15 +73,159 @@ public class CalibrationActionPolicyTest {
 		CalibrationManualEvidencePolicy.validate(CalibrationStageType.MONTHLY_INSPECTION, valid);
 		assertThrows(IllegalArgumentException.class,
 				() -> CalibrationManualEvidencePolicy.validate(CalibrationStageType.DISCHARGE, valid));
-		var midpoint = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3, "MIDPOINT_VOLTAGE", "RECORDED",
-				120.0, null, "V", null, null, null, null, null, null);
-		CalibrationManualEvidencePolicy.validate(CalibrationStageType.BASELINE_CAPTURE, midpoint);
+		var ripple = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3, "RIPPLE_AFTER_LOAD", "RECORDED",
+				0.08, null, "V", null, null, null, null, null, null);
+		CalibrationManualEvidencePolicy.validate(CalibrationStageType.BASELINE_CAPTURE, ripple);
+		var setpoints = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3,
+				"CHARGE_SETPOINTS_REVIEWED", "PASS", null, null, null, null, null, null, null, null, null);
+		CalibrationManualEvidencePolicy.validate(CalibrationStageType.INITIAL_CHARGE, setpoints);
 		assertThrows(IllegalArgumentException.class,
-				() -> CalibrationManualEvidencePolicy.validate(CalibrationStageType.MONTHLY_INSPECTION, midpoint));
+				() -> CalibrationManualEvidencePolicy.validate(CalibrationStageType.RECHARGE, setpoints));
+		var recoveryMcb = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3,
+				"RECOVERY_CHARGER_MCB_CLOSED_CONFIRMED", "PASS", null, null, null, null, null, null, null,
+				null, null);
+		CalibrationManualEvidencePolicy.validate(CalibrationStageType.RECHARGE, recoveryMcb);
+		var textRipple = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3, "RIPPLE_AFTER_LOAD", "RECORDED",
+				null, "0.08", "V", null, null, null, null, null, null);
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationManualEvidencePolicy.validate(CalibrationStageType.BASELINE_CAPTURE, textRipple));
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationManualEvidencePolicy.validate(CalibrationStageType.MONTHLY_INSPECTION, ripple));
 		var unknown = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3, "ARBITRARY", "PASS", null,
 				null, null, null, null, null, null, null, null);
 		assertThrows(IllegalArgumentException.class,
 				() -> CalibrationManualEvidencePolicy.validate(CalibrationStageType.MONTHLY_INSPECTION, unknown));
+		assertThrows(IllegalArgumentException.class, () -> CalibrationManualEvidencePolicy
+				.validate(CalibrationStageType.INITIAL_CHARGE, new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3,
+						"CHARGER_BOOST_CONFIRMATION", "PASS", null, null, null, null, null, null, null, null, null)));
+	}
+
+	@Test
+	public void waitingForLoadUsesSavedConfigurationAndRequiresOnlyPhysicalLoadEvidence() {
+		var properties = new JsonObject();
+		var waiting = stage(CalibrationStageType.WAITING_FOR_LOAD, properties);
+		var blocked = CalibrationActionPolicy.derive(detailWithProcesses(waiting, List.of()));
+		assertFalse(find(blocked, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(blocked, ActionCode.COMPLETE_STAGE).disabledReason().contains("TEST_LOAD_CONNECTED"));
+
+		var evidence = new com.google.gson.JsonArray();
+		evidence.add("TEST_LOAD_CONNECTED");
+		properties.add("manualEvidenceTypes", evidence);
+		var ready = CalibrationActionPolicy.derive(detailWithProcesses(waiting, List.of()));
+		assertTrue(find(ready, ActionCode.COMPLETE_STAGE).enabled());
+
+		var loadConnected = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3,
+				"TEST_LOAD_CONNECTED", "PASS", null, "Confirmed", null, null, null, null, null, null, null,
+				null);
+		CalibrationManualEvidencePolicy.validate(CalibrationStageType.WAITING_FOR_LOAD, loadConnected);
+		var obsoleteProfileReview = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3,
+				"DISCHARGE_PROFILE_REVIEWED", "PASS", null, "Confirmed", null, null, null, null, null, null,
+				null, null);
+		assertThrows(IllegalArgumentException.class, () -> CalibrationManualEvidencePolicy
+				.validate(CalibrationStageType.WAITING_FOR_LOAD, obsoleteProfileReview));
+	}
+
+	@Test
+	public void recoveryFloatReviewUsesCanonicalMeasurementEvidence() {
+		var current = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3, "CHARGER_OUTPUT_CURRENT", "PASS",
+				0.082, null, "A", null, null, null, null, null, null, 91L);
+		var midpoint = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3, "MIDPOINT_VOLTAGE", "PASS",
+				126.5, null, "V", null, null, null, null, null, null, 91L);
+		var ripple = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3, "RIPPLE_BEFORE_LOAD", "PASS",
+				0.6, null, "V", null, null, null, null, null, null);
+		var resistance = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3,
+				"CELL_RESISTANCE_SAMPLE_REVIEWED", "PASS", null, "Confirmed", null, null, null, null, null, null,
+				null, 91L);
+		for (var command : List.of(current, midpoint, ripple, resistance)) {
+			CalibrationManualEvidencePolicy.validate(CalibrationStageType.POST_RECHARGE_FLOAT, command);
+		}
+		assertThrows(IllegalArgumentException.class, () -> CalibrationManualEvidencePolicy.validate(
+				CalibrationStageType.POST_RECHARGE_FLOAT, new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3,
+						"CHARGER_OUTPUT_CURRENT", "PASS", 82.0, null, "mA", null, null, null, null, null, null)));
+		assertThrows(IllegalArgumentException.class, () -> CalibrationManualEvidencePolicy.validate(
+				CalibrationStageType.POST_RECHARGE_FLOAT, new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3,
+						"RIPPLE_BEFORE_LOAD", "PASS", -0.1, null, "V", null, null, null, null, null, null)));
+	}
+
+	@Test
+	public void recoveryFloatCannotCompleteUntilEveryDisplayedReviewIsPersisted() {
+		var properties = new JsonObject();
+		properties.addProperty("recommendation", "READY_TO_COMPLETE");
+		var completedProcess = List.of(process("RECOVERY_FLOAT_STABILIZATION", ProcessState.COMPLETED));
+		var evidence = new com.google.gson.JsonArray();
+		for (var type : List.of("RECOVERY_FLOAT_STABILITY_REVIEWED", "CELL_RESISTANCE_SAMPLE_REVIEWED",
+				"CHARGER_OUTPUT_CURRENT", "MIDPOINT_VOLTAGE")) evidence.add(type);
+		properties.add("manualEvidenceTypes", evidence);
+		var blocked = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.POST_RECHARGE_FLOAT, properties), completedProcess));
+		assertFalse(find(blocked, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(blocked, ActionCode.COMPLETE_STAGE).disabledReason().contains("RIPPLE_BEFORE_LOAD"));
+		evidence.add("RIPPLE_BEFORE_LOAD");
+		var ready = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.POST_RECHARGE_FLOAT, properties), completedProcess));
+		assertTrue(find(ready, ActionCode.COMPLETE_STAGE).enabled());
+
+		properties.addProperty("recommendation", "CONTINUE");
+		var staleFloatRecommendation = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.POST_RECHARGE_FLOAT, properties), completedProcess));
+		assertFalse(find(staleFloatRecommendation, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(staleFloatRecommendation, ActionCode.COMPLETE_STAGE).disabledReason()
+				.contains("Float-current"));
+	}
+
+	@Test
+	public void cooldownCompletionUsesCompletedProcessAndOperatorEvidenceInsteadOfStaleStageRecommendation() {
+		var properties = new JsonObject();
+		properties.addProperty("recommendation", "CONTINUE");
+		var evidence = new com.google.gson.JsonArray();
+		for (var type : List.of("CHARGER_MCB_OPEN_FOR_COOLDOWN", "AMBIENT_TEMPERATURE_REVIEWED")) evidence.add(type);
+		properties.add("manualEvidenceTypes", evidence);
+		var missingSafetyReview = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.PRE_DISCHARGE_FLOAT, properties),
+				List.of(process("COOL_DOWN_TO_AMBIENT", ProcessState.COMPLETED))));
+		assertFalse(find(missingSafetyReview, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(missingSafetyReview, ActionCode.COMPLETE_STAGE).disabledReason()
+				.contains("COOLDOWN_SAFETY_VALVES_REVIEWED"));
+		evidence.add("COOLDOWN_SAFETY_VALVES_REVIEWED");
+
+		var activeProcess = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.PRE_DISCHARGE_FLOAT, properties),
+				List.of(process("COOL_DOWN_TO_AMBIENT", ProcessState.ACTIVE))));
+		assertFalse(find(activeProcess, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(activeProcess, ActionCode.COMPLETE_STAGE).disabledReason()
+				.contains("physical processes"));
+
+		var completedProcess = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.PRE_DISCHARGE_FLOAT, properties),
+				List.of(process("COOL_DOWN_TO_AMBIENT", ProcessState.COMPLETED))));
+		assertTrue(find(completedProcess, ActionCode.COMPLETE_STAGE).enabled());
+	}
+
+	@Test
+	public void initialChargeNeedsBothAutomaticProcessesAndTheirOperatorReviewsBeforeCompletion() {
+		var properties = new JsonObject();
+		properties.addProperty("recommendation", "READY_TO_COMPLETE");
+		var evidence = new com.google.gson.JsonArray();
+		evidence.add("CHARGE_SETPOINTS_REVIEWED");
+		properties.add("manualEvidenceTypes", evidence);
+		var completedProcesses = List.of(process("BOOST_CHARGE_TO_VBOOST", ProcessState.COMPLETED),
+				process("FLOAT_SETTLEMENT_TO_VFLOAT", ProcessState.COMPLETED));
+
+		var missingBoostReview = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.INITIAL_CHARGE, properties), completedProcesses));
+		assertFalse(find(missingBoostReview, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(missingBoostReview, ActionCode.COMPLETE_STAGE).disabledReason()
+				.contains("BOOST_TARGET_REVIEWED"));
+		evidence.add("BOOST_TARGET_REVIEWED");
+		var missingFloatReview = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.INITIAL_CHARGE, properties), completedProcesses));
+		assertFalse(find(missingFloatReview, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(missingFloatReview, ActionCode.COMPLETE_STAGE).disabledReason()
+				.contains("FLOAT_MODE_REVIEWED"));
+		evidence.add("FLOAT_MODE_REVIEWED");
+		var ready = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.INITIAL_CHARGE, properties), completedProcesses));
+		assertTrue(find(ready, ActionCode.COMPLETE_STAGE).enabled());
 	}
 
 	@Test
@@ -103,8 +247,8 @@ public class CalibrationActionPolicyTest {
 
 	@Test
 	public void validatesVersionReasonAndGapAcknowledgement() {
-		var detail = detail(CalibrationStageType.BASELINE_CAPTURE, EventStatus.ACTIVE, StageState.ACTIVE, null,
-				List.of(), List.of("MIDPOINT_VOLTAGE"));
+		var detail = detail(CalibrationStageType.SIX_MONTH_INSPECTION, EventStatus.ACTIVE, StageState.ACTIVE, null,
+				List.of(), List.of("LINKED_PERIODIC_CAPACITY_RECORD"));
 		assertThrows(CalibrationConflictException.class,
 				() -> CalibrationCommandValidator.requireVersion(detail, 2));
 		CalibrationCommandValidator.requireVersion(detail, 3);
@@ -116,7 +260,7 @@ public class CalibrationActionPolicyTest {
 						new ExecuteActionCommand(42, 7, ActionCode.COMPLETE_WITH_GAPS, 3, null, List.of())));
 		CalibrationCommandValidator.validatePayload(gaps,
 				new ExecuteActionCommand(42, 7, ActionCode.COMPLETE_WITH_GAPS, 3, null,
-						List.of("MIDPOINT_VOLTAGE")));
+						List.of("LINKED_PERIODIC_CAPACITY_RECORD")));
 
 		var fail = find(actions, ActionCode.FAIL_STAGE);
 		assertThrows(IllegalArgumentException.class,
@@ -139,6 +283,125 @@ public class CalibrationActionPolicyTest {
 		assertFalse(operator.hasRole(PlatformRole.BMS_VIEWER)); // service adds this hierarchy explicitly
 		assertThrows(SecurityException.class, () -> invokeViewerGuard(none));
 		invokeViewerGuard(operator);
+	}
+
+	@Test
+	public void boostStartRequiresStageEvidenceAndAutomaticProcessesRejectManualCompletion() {
+		var properties = new JsonObject();
+		var initialCharge = stage(CalibrationStageType.INITIAL_CHARGE, properties);
+		var boost = process("BOOST_CHARGE_TO_VBOOST", 0, "FINAL_SNAPSHOT");
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationEventStore.validateProcessStartPolicy(initialCharge, boost));
+		var evidence = new com.google.gson.JsonArray();
+		evidence.add("CHARGE_SETPOINTS_REVIEWED");
+		properties.add("manualEvidenceTypes", evidence);
+		CalibrationEventStore.validateProcessStartPolicy(initialCharge, boost);
+
+		var floatProcess = process("FLOAT_SETTLEMENT_TO_VFLOAT", 1, "FINAL_SNAPSHOT");
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationEventStore.validateProcessStartPolicy(initialCharge, floatProcess));
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationEventStore.validateManualProcessCompletion(boost));
+		CalibrationEventStore.validateManualProcessCompletion(process("CONTROLLED_DISCHARGE", 0, "CONTINUOUS"));
+	}
+
+	@Test
+	public void reviewEvidenceRequiresItsAutomaticProcessToComplete() {
+		var stage = stage(CalibrationStageType.INITIAL_CHARGE, new JsonObject());
+		var command = new CalibrationEventModels.ManualEvidenceCommand(42, 7, 3, "BOOST_TARGET_REVIEWED", "PASS",
+				null, null, null, null, null, null, null, null, null);
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationEventStore.validateInitialBaselineReviewEvidence(detailWithProcesses(stage,
+						List.of(process("BOOST_CHARGE_TO_VBOOST", ProcessState.ACTIVE))), stage, command));
+		CalibrationEventStore.validateInitialBaselineReviewEvidence(detailWithProcesses(stage,
+				List.of(process("BOOST_CHARGE_TO_VBOOST", ProcessState.COMPLETED))), stage, command);
+	}
+
+	@Test
+	public void completionRequiresEveryDetailedPrerequisiteEvidence() {
+		var properties = new JsonObject();
+		var evidence = new com.google.gson.JsonArray();
+		for (var type : List.of("BATTERY_CHARGER_CONNECTIONS_CHECKED", "LOAD_MCB_OPEN_CONFIRMED",
+				"SAFETY_VISUAL_INSPECTION_CONFIRMED")) evidence.add(type);
+		properties.add("manualEvidenceTypes", evidence);
+		properties.addProperty("recommendation", "READY_TO_COMPLETE");
+		var actions = CalibrationActionPolicy.derive(detailWithProcesses(
+				stage(CalibrationStageType.PREREQUISITES, properties), List.of()));
+		assertFalse(find(actions, ActionCode.COMPLETE_STAGE).enabled());
+		assertTrue(find(actions, ActionCode.COMPLETE_STAGE).disabledReason()
+				.contains("OPEN_CIRCUIT_VOLTAGE_REVIEWED"));
+	}
+
+	@Test
+	public void activeLegacyAggregateWithoutProcessesFailsWithRecoveryGuidance() {
+		var incompatible = detail(CalibrationStageType.INITIAL_CHARGE, EventStatus.ACTIVE, StageState.ACTIVE,
+				null, List.of(), List.of());
+		var error = assertThrows(IllegalArgumentException.class,
+				() -> CalibrationEventStore.validateActiveProcessDefinitions(incompatible));
+		assertTrue(error.getMessage().contains("abort"));
+		assertTrue(error.getMessage().contains("create a new Initial Baseline"));
+
+		var configuration = CalibrationTestFixtures.initial(
+				io.openems.edge.bms.platform.discharge.DischargeCurrentDirection.POSITIVE);
+		var missingTarget = process("BOOST_CHARGE_TO_VBOOST", 0, "FINAL_SNAPSHOT");
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationEventStore.validateRequiredProcessProperties(configuration, missingTarget));
+		var processProperties = new JsonObject();
+		processProperties.addProperty("boostTargetVoltageV",
+				configuration.boostVoltagePerCell() * configuration.cellCount());
+		processProperties.addProperty("floatVoltageToleranceV", configuration.floatVoltageToleranceV());
+		processProperties.addProperty("floatCurrentMinA", configuration.floatCurrentMinA());
+		processProperties.addProperty("floatCurrentMaxA", configuration.floatCurrentMaxA());
+		processProperties.addProperty("floatStableDurationMinutes", configuration.floatStableDurationMinutes());
+		processProperties.addProperty("chargeCurrentLimitA", configuration.chargeCurrentLimitA());
+		CalibrationEventStore.validateRequiredProcessProperties(configuration,
+				process("BOOST_CHARGE_TO_VBOOST", 0, "FINAL_SNAPSHOT", processProperties));
+	}
+
+	@Test
+	public void legacyConfigurationReadbackInjectsFloatPolicyDefaults() {
+		var json = new com.google.gson.Gson().toJsonTree(
+				CalibrationTestFixtures.initial(io.openems.edge.bms.platform.discharge.DischargeCurrentDirection.POSITIVE))
+				.getAsJsonObject();
+		for (var field : List.of("floatStableDurationMinutes", "floatVoltageToleranceV", "floatCurrentMinA",
+				"floatCurrentMaxA", "chargeCurrentLimitA")) json.remove(field);
+		var configuration = CalibrationEventStore.configuration(json.toString());
+		assertEquals(CalibrationEventConfiguration.DEFAULT_FLOAT_STABLE_DURATION_MINUTES,
+				configuration.floatStableDurationMinutes());
+		assertEquals(CalibrationEventConfiguration.DEFAULT_FLOAT_VOLTAGE_TOLERANCE_V,
+				configuration.floatVoltageToleranceV(), 0.000001);
+		assertEquals(CalibrationEventConfiguration.LEGACY_FLOAT_CURRENT_MIN_A,
+				configuration.floatCurrentMinA(), 0.000001);
+		assertEquals(CalibrationEventConfiguration.LEGACY_FLOAT_CURRENT_MAX_A,
+				configuration.floatCurrentMaxA(), 0.000001);
+		assertEquals(CalibrationEventConfiguration.defaultChargeCurrentLimitA(configuration.ratedCapacityAh()),
+				configuration.chargeCurrentLimitA(), 0.000001);
+	}
+
+	private static Stage stage(CalibrationStageType type, JsonObject properties) {
+		return new Stage(7, 42, 1, type, StageState.ACTIVE, properties, null, null, new JsonObject(), Instant.now(),
+				null, null, null, null, null, null, List.of());
+	}
+
+	private static Process process(String type, int order, String samplingPolicy) {
+		return process(type, order, samplingPolicy, new JsonObject());
+	}
+
+	private static Process process(String type, int order, String samplingPolicy, JsonObject properties) {
+		return new Process(17, 42, 7, order, type, 0, ProcessState.NOT_STARTED, samplingPolicy, properties,
+				null, null);
+	}
+
+	private static Process process(String type, ProcessState state) {
+		return new Process(17, 42, 7, 0, type, 0, state, "FINAL_SNAPSHOT", new JsonObject(), null, null);
+	}
+
+	private static EventDetail detailWithProcesses(Stage stage, List<Process> processes) {
+		var event = new EventSummary(42, UUID.randomUUID(), CalibrationEventType.INITIAL_BASELINE, EventStatus.ACTIVE,
+				stage.id(), 3, 9, UUID.randomUUID(), "Operator Name", Instant.now(), null, null, null, null);
+		return new EventDetail(event, CalibrationTestFixtures.initial(
+				io.openems.edge.bms.platform.discharge.DischargeCurrentDirection.POSITIVE), null, List.of(), List.of(),
+				List.of(stage), processes, List.of());
 	}
 
 	private static void invokeViewerGuard(AuthenticatedPrincipal principal) throws Exception {
@@ -180,7 +443,7 @@ public class CalibrationActionPolicyTest {
 				List.of());
 		return new EventDetail(event, CalibrationTestFixtures.periodic(
 				io.openems.edge.bms.platform.discharge.DischargeCurrentDirection.POSITIVE, 50.0), null,
-				blockers, missing, List.of(stage), List.of());
+				blockers, missing, List.of(stage), List.of(), List.of());
 	}
 
 	private static CalibrationEventModels.AllowedAction find(List<CalibrationEventModels.AllowedAction> actions,

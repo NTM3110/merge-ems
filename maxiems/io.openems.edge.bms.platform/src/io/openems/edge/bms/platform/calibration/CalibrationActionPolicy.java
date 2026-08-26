@@ -36,6 +36,7 @@ final class CalibrationActionPolicy {
 
 		var actions = new ArrayList<AllowedAction>();
 		var blockingReason = blockingReason(detail, stage);
+		if (blockingReason == null) blockingReason = incompleteProcessReason(detail, stage.id());
 		if (blockingReason == null) blockingReason = evidenceBlocker(stage);
 		var stageGaps = stageGaps(detail, stage.type());
 		actions.add(action(ActionCode.COMPLETE_STAGE, "Complete stage", ActionIntent.PRIMARY,
@@ -58,10 +59,17 @@ final class CalibrationActionPolicy {
 		return List.copyOf(actions);
 	}
 
+	private static String incompleteProcessReason(EventDetail detail, long stageId) {
+		var processes = detail.processes().stream().filter(value -> value.calibrationStageId() == stageId).toList();
+		if (processes.isEmpty()) return null;
+		return processes.stream().allMatch(value -> value.state() == CalibrationEventModels.ProcessState.COMPLETED)
+				? null : "All required physical processes must be completed";
+	}
+
 	private static List<String> stageGaps(EventDetail detail, CalibrationStageType stageType) {
 		var owned = switch (stageType) {
-		case BASELINE_CAPTURE -> Set.of("MIDPOINT_VOLTAGE", "RIPPLE_BEFORE_LOAD", "RIPPLE_AFTER_LOAD",
-				"CHARGER_OUTPUT_VOLTAGE", "CHARGER_OUTPUT_CURRENT");
+		case BASELINE_CAPTURE -> Set.of("LOAD_CONNECTED_CONFIRMATION", "RIPPLE_AFTER_LOAD",
+				"CHARGER_MCB_OPEN_CONFIRMATION", "VOC_BASELINE_CONFIRMATION");
 		case MONTHLY_INSPECTION -> Set.of();
 		case SIX_MONTH_INSPECTION -> Set.of("RIPPLE_BEFORE_LOAD", "RIPPLE_AFTER_LOAD",
 				"LINKED_PERIODIC_CAPACITY_RECORD");
@@ -92,21 +100,29 @@ final class CalibrationActionPolicy {
 		var properties = stage.properties().getAsJsonObject();
 		var recommendation = text(properties, "recommendation");
 		return switch (stage.type()) {
-		case PREREQUISITES -> requireEvidence(properties, "PREREQUISITES_CONFIRMATION");
-		case INITIAL_CHARGE -> first(requireRecommendation(recommendation),
-				requireEvidence(properties, "CHARGER_BOOST_CONFIRMATION"));
-		case PRE_DISCHARGE_FLOAT, POST_RECHARGE_FLOAT -> first(requireFloatCurrentEvidence(properties, recommendation),
-				requireEvidence(properties, "CHARGER_FLOAT_CONFIRMATION"));
-		case WAITING_FOR_LOAD -> requireEvidence(properties, "LOAD_CONNECTED_CONFIRMATION");
-		case DISCHARGE -> requireRecommendation(recommendation);
-		case LOAD_DISCONNECT -> requireEvidence(properties, "LOAD_DISCONNECTED_CONFIRMATION");
-		case RECHARGE -> first(requireRecommendation(recommendation),
-				requireEvidence(properties, "CHARGER_BOOST_CONFIRMATION"));
+		case PREREQUISITES -> requireEvidence(properties, "BATTERY_CHARGER_CONNECTIONS_CHECKED",
+				"LOAD_MCB_OPEN_CONFIRMED", "SAFETY_VISUAL_INSPECTION_CONFIRMED", "OPEN_CIRCUIT_VOLTAGE_REVIEWED");
+		case INITIAL_CHARGE -> first(requireRecommendation(recommendation), requireEvidence(properties,
+				"CHARGE_SETPOINTS_REVIEWED", "BOOST_TARGET_REVIEWED", "FLOAT_MODE_REVIEWED"));
+		case PRE_DISCHARGE_FLOAT -> requireEvidence(properties, "CHARGER_MCB_OPEN_FOR_COOLDOWN",
+				"AMBIENT_TEMPERATURE_REVIEWED", "COOLDOWN_SAFETY_VALVES_REVIEWED");
+		case POST_RECHARGE_FLOAT -> first(requireFloatCurrentEvidence(properties, recommendation),
+				requireEvidence(properties, "RECOVERY_FLOAT_STABILITY_REVIEWED", "CELL_RESISTANCE_SAMPLE_REVIEWED",
+						"CHARGER_OUTPUT_CURRENT", "MIDPOINT_VOLTAGE", "RIPPLE_BEFORE_LOAD"));
+		case WAITING_FOR_LOAD -> requireEvidence(properties, "TEST_LOAD_CONNECTED");
+		case DISCHARGE -> first(requireRecommendation(recommendation),
+				requireEvidence(properties, "DISCHARGE_CUTOFF_REVIEWED"));
+		case LOAD_DISCONNECT -> requireEvidence(properties, "TEST_LOAD_DISCONNECTED");
+		case RECHARGE -> first(requireRecommendation(recommendation), requireEvidence(properties,
+				"RECOVERY_CHARGE_SETPOINTS_REVIEWED", "RECOVERY_CHARGER_MCB_CLOSED_CONFIRMED"));
 		case MONTHLY_INSPECTION -> first(requireFloatCurrentEvidence(properties, recommendation), requireEvidence(properties,
 				"HVAC_INSPECTION", "CONNECTOR_INSPECTION", "CORROSION_INSPECTION", "CASE_INSPECTION",
 				"GROUND_IMBALANCE_INSPECTION"));
-		case SIX_MONTH_INSPECTION, BASELINE_CAPTURE -> requireAutomaticEvidence(recommendation);
-		case COMPLETION -> requireEvidence(properties, "RETURN_TO_SERVICE_CONFIRMATION");
+		case SIX_MONTH_INSPECTION -> requireAutomaticEvidence(recommendation);
+		case BASELINE_CAPTURE -> first(requireAutomaticEvidence(recommendation), requireEvidence(properties,
+				"LOAD_CONNECTED_CONFIRMATION", "RIPPLE_AFTER_LOAD", "CHARGER_MCB_OPEN_CONFIRMATION",
+				"VOC_BASELINE_CONFIRMATION"));
+		case COMPLETION -> requireEvidence(properties, "BASELINE_SUMMARY_REVIEWED", "RETURN_TO_SERVICE_CONFIRMATION");
 		};
 	}
 

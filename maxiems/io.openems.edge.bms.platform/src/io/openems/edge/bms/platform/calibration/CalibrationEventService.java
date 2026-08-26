@@ -14,6 +14,12 @@ import io.openems.edge.bms.platform.auth.AuthenticatedPrincipal;
 import io.openems.edge.bms.platform.auth.PlatformRole;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAction;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CreateCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSamplingCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeletedEvent;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventHistory;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventSummary;
@@ -21,6 +27,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ExecuteAc
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ManualEvidenceCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.RedoStageCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Sample;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.StartProcessCommand;
 import io.openems.edge.bms.platform.strings.StringModels.Definition;
 import io.openems.edge.bms.platform.strings.StringManagementService;
 
@@ -74,6 +81,22 @@ public class CalibrationEventService {
 			CalibrationEventConfiguration.DischargeEndpointMode endpointMode, Double targetDodPercent,
 			Long referenceEventId, AuthenticatedPrincipal principal)
 			throws SQLException {
+		return create(stringIndex, eventType, currentDirection, floatCoefficient, boostCoefficient, dischargeMethod,
+				endpointMode, targetDodPercent, referenceEventId, principal,
+				CalibrationEventConfiguration.DEFAULT_FLOAT_STABLE_DURATION_MINUTES,
+				CalibrationEventConfiguration.DEFAULT_FLOAT_VOLTAGE_TOLERANCE_V,
+				CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MIN_A,
+				CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MAX_A, null);
+	}
+
+	public EventDetail create(int stringIndex, CalibrationEventType eventType,
+			io.openems.edge.bms.platform.discharge.DischargeCurrentDirection currentDirection,
+			double floatCoefficient, double boostCoefficient,
+			CalibrationEventConfiguration.DischargeMethod dischargeMethod,
+			CalibrationEventConfiguration.DischargeEndpointMode endpointMode, Double targetDodPercent,
+			Long referenceEventId, AuthenticatedPrincipal principal, int floatStableDurationMinutes,
+			double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA, Double chargeCurrentLimitA)
+			throws SQLException {
 		requireOperator(principal);
 		this.strings.reconcile();
 		var definition = definition(stringIndex);
@@ -87,7 +110,10 @@ public class CalibrationEventService {
 				targetDodPercent, CalibrationEventConfiguration.INITIAL_FLOAT_CURRENT_LIMIT_A,
 				CalibrationEventConfiguration.PERIODIC_FLOAT_CURRENT_LIMIT_A,
 				CalibrationEventConfiguration.FLOAT_OVERCURRENT_REFERENCE_A,
-				CalibrationEventConfiguration.DISCHARGE_VOLTAGE_FLOOR_POLICY);
+				CalibrationEventConfiguration.DISCHARGE_VOLTAGE_FLOOR_POLICY, floatStableDurationMinutes,
+				floatVoltageToleranceV, floatCurrentMinA, floatCurrentMaxA,
+				chargeCurrentLimitA == null ? CalibrationEventConfiguration.defaultChargeCurrentLimitA(definition.capacityAh())
+						: chargeCurrentLimitA);
 		return createFromSynchronizedString(new CreateCommand(definition.id(), configuration, referenceEventId,
 				principal));
 	}
@@ -123,6 +149,39 @@ public class CalibrationEventService {
 		return withActions(this.store.start(eventId, expectedEventVersion, principal));
 	}
 
+	public DeletedEvent deleteDraft(DeleteDraftCommand command, AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return this.store.deleteDraft(command);
+	}
+
+	public EventDetail startProcess(StartProcessCommand command, AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.startProcess(command, principal));
+	}
+
+	public EventDetail completeProcess(CompleteProcessCommand command, AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.completeProcess(command, principal));
+	}
+
+	public EventDetail configureDemoTimeScale(ConfigureDemoTimeScaleCommand command, AuthenticatedPrincipal principal)
+			throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.configureDemoTimeScale(command, principal));
+	}
+
+	public EventDetail configureDischargeSampling(ConfigureDischargeSamplingCommand command,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.configureDischargeSampling(command, principal));
+	}
+
+	public EventDetail configureFloatStablePolicy(ConfigureFloatStablePolicyCommand command,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.configureFloatStablePolicy(command, principal));
+	}
+
 	public EventDetail appendEvidence(ManualEvidenceCommand command, AuthenticatedPrincipal principal)
 			throws SQLException {
 		requireOperator(principal);
@@ -146,7 +205,7 @@ public class CalibrationEventService {
 
 	private EventDetail withActions(EventDetail detail) {
 		return new EventDetail(detail.event(), detail.configuration(), detail.referenceCalibrationEventId(),
-				detail.blockers(), detail.missingEvidence(), detail.stages(),
+				detail.blockers(), detail.missingEvidence(), detail.stages(), detail.processes(),
 				CalibrationActionPolicy.derive(detail));
 	}
 
