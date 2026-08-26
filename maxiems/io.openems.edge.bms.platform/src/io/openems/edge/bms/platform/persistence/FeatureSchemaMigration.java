@@ -461,6 +461,115 @@ final class FeatureSchemaMigration {
 				PRIMARY KEY (calibration_sample_id,persistence_reason,reason_key)
 			)
 			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_process_runtime (
+				calibration_process_id BIGINT NOT NULL REFERENCES bms.calibration_process(id) ON DELETE RESTRICT,
+				attempt_number INTEGER NOT NULL CHECK (attempt_number >= 0),
+				snapshot_generation UUID,
+				snapshot_sequence BIGINT CHECK (snapshot_sequence IS NULL OR snapshot_sequence >= 0),
+				last_captured_at TIMESTAMPTZ,
+				last_current_measured_at TIMESTAMPTZ,
+				last_domain_current_a NUMERIC,
+				last_delta_ah NUMERIC CHECK (last_delta_ah IS NULL OR last_delta_ah >= 0),
+				raw_used_ah NUMERIC NOT NULL DEFAULT 0 CHECK (raw_used_ah >= 0),
+				official_used_ah NUMERIC NOT NULL DEFAULT 0 CHECK (official_used_ah >= 0),
+				last_periodic_persisted_at TIMESTAMPTZ,
+				next_dod_milestone_percent INTEGER NOT NULL DEFAULT 5
+					CHECK (next_dod_milestone_percent BETWEEN 5 AND 105
+						AND next_dod_milestone_percent % 5 = 0),
+				quality_signature VARCHAR(512),
+				checkpoint_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+				latest_measurement JSONB NOT NULL DEFAULT '{}'::jsonb,
+				per_cell_state JSONB NOT NULL DEFAULT '{}'::jsonb,
+				safety_state VARCHAR(32) NOT NULL DEFAULT 'CLEAR'
+					CHECK (safety_state IN ('CLEAR','LATCHED','STOP_CONFIRMED')),
+				safety_triggered_at TIMESTAMPTZ,
+				frozen_used_ah NUMERIC CHECK (frozen_used_ah IS NULL OR frozen_used_ah >= 0),
+				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				PRIMARY KEY (calibration_process_id,attempt_number)
+			)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_cell_cutoff_crossing (
+				id BIGSERIAL PRIMARY KEY,
+				calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
+				calibration_stage_id BIGINT NOT NULL,
+				calibration_process_id BIGINT NOT NULL,
+				process_attempt_number INTEGER NOT NULL CHECK (process_attempt_number >= 0),
+				cell_index INTEGER NOT NULL CHECK (cell_index > 0),
+				before_sample_id BIGINT REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
+				after_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
+				cutoff_voltage_v NUMERIC NOT NULL,
+				crossing_measurement_time TIMESTAMPTZ NOT NULL,
+				cell_usable_capacity_ah NUMERIC NOT NULL CHECK (cell_usable_capacity_ah >= 0),
+				interpolation_fraction NUMERIC NOT NULL CHECK (interpolation_fraction BETWEEN 0 AND 1),
+				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				UNIQUE (calibration_process_id,process_attempt_number,cell_index),
+				FOREIGN KEY (before_sample_id,calibration_event_id,calibration_stage_id)
+					REFERENCES bms.calibration_sample(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT,
+				FOREIGN KEY (after_sample_id,calibration_event_id,calibration_stage_id)
+					REFERENCES bms.calibration_sample(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT,
+				FOREIGN KEY (calibration_process_id,calibration_event_id,calibration_stage_id)
+					REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT
+			)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_curve_version (
+				id BIGSERIAL PRIMARY KEY,
+				calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
+				string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE RESTRICT,
+				calibration_stage_id BIGINT NOT NULL,
+				calibration_process_id BIGINT NOT NULL,
+				process_attempt_number INTEGER NOT NULL CHECK (process_attempt_number >= 0),
+				curve_schema_version SMALLINT NOT NULL DEFAULT 1 CHECK (curve_schema_version > 0),
+				capacity_reference_ah NUMERIC NOT NULL CHECK (capacity_reference_ah > 0),
+				string_safe_usable_capacity_ah NUMERIC NOT NULL CHECK (string_safe_usable_capacity_ah >= 0),
+				all_cells_endpoint_ah NUMERIC NOT NULL CHECK (all_cells_endpoint_ah >= 0),
+				cell_count INTEGER NOT NULL CHECK (cell_count > 0),
+				point_count INTEGER NOT NULL CHECK (point_count >= 0),
+				content_hash VARCHAR(128) NOT NULL,
+				published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				UNIQUE (calibration_process_id,process_attempt_number),
+				UNIQUE (id,string_id,calibration_event_id),
+				FOREIGN KEY (calibration_process_id,calibration_event_id,calibration_stage_id)
+					REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT,
+				CHECK (string_safe_usable_capacity_ah <= all_cells_endpoint_ah)
+			)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_curve_point (
+				curve_version_id BIGINT NOT NULL REFERENCES bms.calibration_curve_version(id) ON DELETE RESTRICT,
+				cell_index INTEGER NOT NULL CHECK (cell_index > 0),
+				point_order INTEGER NOT NULL CHECK (point_order >= 0),
+				calibration_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
+				milestone_percent NUMERIC NOT NULL CHECK (milestone_percent >= 0),
+				normalized_actual_dod_percent NUMERIC NOT NULL CHECK (normalized_actual_dod_percent >= 0),
+				discharged_ah NUMERIC NOT NULL CHECK (discharged_ah >= 0),
+				cell_voltage_v NUMERIC NOT NULL,
+				cell_temperature_c NUMERIC,
+				cell_resistance_uohm INTEGER CHECK (cell_resistance_uohm IS NULL OR cell_resistance_uohm >= 0),
+				cell_soc_pct NUMERIC CHECK (cell_soc_pct IS NULL OR cell_soc_pct BETWEEN 0 AND 100),
+				cell_soh_pct NUMERIC CHECK (cell_soh_pct IS NULL OR cell_soh_pct BETWEEN 0 AND 100),
+				string_voltage_v NUMERIC,
+				average_voltage_v NUMERIC,
+				quality VARCHAR(32) NOT NULL,
+				usable BOOLEAN NOT NULL,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				PRIMARY KEY (curve_version_id,cell_index,point_order),
+				UNIQUE (curve_version_id,cell_index,milestone_percent)
+			)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_active_baseline (
+				string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE RESTRICT,
+				curve_version_id BIGINT NOT NULL UNIQUE REFERENCES bms.calibration_curve_version(id) ON DELETE RESTRICT,
+				calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,
+				activated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				FOREIGN KEY (curve_version_id,string_id,calibration_event_id)
+					REFERENCES bms.calibration_curve_version(id,string_id,calibration_event_id) ON DELETE RESTRICT
+			)
+			""");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soc_pct NUMERIC");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soc_method VARCHAR(32)");
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soh_pct NUMERIC");
@@ -549,12 +658,17 @@ final class FeatureSchemaMigration {
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_process_active ON bms.calibration_process(calibration_event_id,calibration_stage_id) WHERE state IN ('ACTIVE','BLOCKED')");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_process_transition_history ON bms.calibration_process_transition(calibration_event_id,calibration_stage_id,occurred_at)");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_manual_evidence_event_stage ON bms.calibration_manual_evidence(calibration_event_id,calibration_stage_id,recorded_at)");
+		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_runtime_updated ON bms.calibration_process_runtime(updated_at)");
+		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_cutoff_event_attempt ON bms.calibration_cell_cutoff_crossing(calibration_event_id,calibration_process_id,process_attempt_number)");
+		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_curve_string_published ON bms.calibration_curve_version(string_id,published_at DESC)");
+		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_curve_point_sample ON bms.calibration_curve_point(calibration_sample_id)");
 
 		execute(statement, """
 			CREATE OR REPLACE FUNCTION bms.reject_calibration_append_only_mutation() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION '% is append-only', TG_TABLE_NAME USING ERRCODE='55000'; END; $$ LANGUAGE plpgsql
 			""");
 		for (var table : new String[] { "calibration_transition", "calibration_process_transition", "calibration_sample", "calibration_sample_reason", "calibration_cell_sample",
+				"calibration_cell_cutoff_crossing", "calibration_curve_version", "calibration_curve_point",
 				"calibration_manual_evidence", "calibration_report" }) {
 			execute(statement, "DROP TRIGGER IF EXISTS " + table + "_append_only ON bms." + table);
 			execute(statement, "CREATE TRIGGER " + table + "_append_only BEFORE UPDATE OR DELETE ON bms." + table

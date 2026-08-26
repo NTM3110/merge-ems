@@ -58,7 +58,7 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		// A calculator activate/modified publishes a new opaque generation. The
 		// first accepted sample in that generation is an anchor only: integrating
 		// from the previous generation would count the restart/revalidation gap.
-		if (checkpoint != null && measurement.snapshotGeneration().equals(checkpoint.snapshotGeneration())) {
+		if (isContinuousMeasurement(configuration, measurement, checkpoint)) {
 			long wallClockElapsedMillis = measurement.currentMeasuredAt() - checkpoint.lastCurrentMeasuredAt();
 			long elapsedMillis = CalibrationDemoTimeScale.scaledElapsedMillis(wallClockElapsedMillis,
 					demoTimeScaleFactor);
@@ -127,10 +127,21 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		if (measurement.capturedAt() <= checkpoint.lastCapturedAt()
 				|| measurement.currentMeasuredAt() <= checkpoint.lastCurrentMeasuredAt()) {
 			blockers.add(CalibrationBlocker.MEASUREMENT_TIME_REGRESSED);
-		} else if (measurement.currentMeasuredAt() - checkpoint.lastCurrentMeasuredAt()
-				> configuration.sampleIntervalSeconds() * 1000L) {
-			blockers.add(CalibrationBlocker.MEASUREMENT_GAP_TOO_LARGE);
 		}
+	}
+
+	/**
+	 * A valid but discontinuous measurement is an anchor, not an integration
+	 * interval. This prevents an Edge/worker outage from being counted as supplied
+	 * discharge energy even when the calculator generation happened to survive.
+	 */
+	private static boolean isContinuousMeasurement(CalibrationEventConfiguration configuration,
+			CalibrationMeasurement measurement, Checkpoint checkpoint) {
+		if (checkpoint == null || !measurement.snapshotGeneration().equals(checkpoint.snapshotGeneration())) {
+			return false;
+		}
+		long elapsedMillis = measurement.currentMeasuredAt() - checkpoint.lastCurrentMeasuredAt();
+		return elapsedMillis > 0 && elapsedMillis <= configuration.sampleIntervalSeconds() * 1_000L;
 	}
 
 	private static Endpoint cutoff(CalibrationEventConfiguration configuration, CalibrationMeasurement measurement,

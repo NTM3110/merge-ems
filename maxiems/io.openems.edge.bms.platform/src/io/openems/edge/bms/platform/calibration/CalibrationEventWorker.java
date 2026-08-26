@@ -140,6 +140,14 @@ public class CalibrationEventWorker {
 	}
 
 	private static <T> T checkpoint(WorkerEvent event, Class<T> type) {
+		var runtimeCheckpoint = event.runtimeCheckpoint();
+		if (runtimeCheckpoint != null && !runtimeCheckpoint.isJsonNull()
+				&& !(runtimeCheckpoint.isJsonObject() && runtimeCheckpoint.getAsJsonObject().isEmpty())) {
+			return GSON.fromJson(runtimeCheckpoint, type);
+		}
+		// Compatibility for processes started before calibration_process_runtime was
+		// introduced. The first accepted evaluation copies this value to the runtime
+		// row; new discharge evaluations no longer rewrite process.properties.
 		var properties = event.processProperties();
 		if (properties == null || properties.isJsonNull() || !properties.isJsonObject()) return null;
 		var checkpoint = properties.getAsJsonObject().get("checkpoint");

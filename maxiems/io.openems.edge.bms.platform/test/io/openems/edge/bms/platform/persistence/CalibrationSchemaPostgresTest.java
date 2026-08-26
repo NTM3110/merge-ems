@@ -106,6 +106,13 @@ public class CalibrationSchemaPostgresTest {
 			assertTrue(hasColumn(connection, "calibration_sample", "representative_discharge_temperature_c"));
 			assertTrue(hasColumn(connection, "calibration_sample_reason", "reason_key"));
 			assertTrue(hasColumn(connection, "calibration_sample_reason", "milestone_value"));
+			assertTrue(hasColumn(connection, "calibration_process_runtime", "checkpoint_data"));
+			assertTrue(hasColumn(connection, "calibration_process_runtime", "latest_measurement"));
+			assertTrue(hasColumn(connection, "calibration_process_runtime", "last_periodic_persisted_at"));
+			assertTrue(hasColumn(connection, "calibration_cell_cutoff_crossing", "cell_usable_capacity_ah"));
+			assertTrue(hasColumn(connection, "calibration_curve_version", "string_safe_usable_capacity_ah"));
+			assertTrue(hasColumn(connection, "calibration_curve_point", "normalized_actual_dod_percent"));
+			assertTrue(hasColumn(connection, "calibration_active_baseline", "curve_version_id"));
 			assertTrue(hasColumn(connection, "calibration_event", "created_by_name"));
 			assertTrue(hasColumn(connection, "calibration_event", "baseline_approved_at"));
 			assertTrue(hasColumn(connection, "calibration_event", "baseline_approved_by"));
@@ -657,6 +664,134 @@ public class CalibrationSchemaPostgresTest {
 	}
 
 	@Test
+	public void dischargeRuntimeAdvancesWithoutFullSampleAndExceptionalWriteDoesNotMovePeriodicClock()
+			throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) {
+			seed(connection, actorId, stringId);
+		}
+		var store = store();
+		var actor = operator(actorId);
+		var active = store.start(store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor))
+				.event().id(), 0, actor);
+		var prerequisites = active.stages().stream()
+				.filter(value -> value.type() == CalibrationStageType.PREREQUISITES).findFirst().orElseThrow();
+		active = store.configureDemoTimeScale(
+				new ConfigureDemoTimeScaleCommand(active.event().id(), prerequisites.id(), 1, 60), actor);
+		var dischargeStage = active.stages().stream()
+				.filter(value -> value.type() == CalibrationStageType.DISCHARGE).findFirst().orElseThrow();
+		var dischargeProcess = active.processes().stream()
+				.filter(value -> value.calibrationStageId() == dischargeStage.id()
+						&& "CONTROLLED_DISCHARGE".equals(value.type()))
+				.findFirst().orElseThrow();
+		activateStage(active.event().id(), dischargeStage.id());
+		try (var connection = this.dataSource.getConnection(); var update = connection.prepareStatement("""
+			UPDATE bms.calibration_process SET state='ACTIVE',started_at=now()
+			WHERE id=? AND state='NOT_STARTED'
+			""")) {
+			update.setLong(1, dischargeProcess.id());
+			assertEquals(1, update.executeUpdate());
+		}
+		long eventId = active.event().id();
+		long stageId = dischargeStage.id();
+		long processId = dischargeProcess.id();
+		var worker = store.activeWorkerEvents().stream()
+				.filter(value -> value.eventId() == eventId && value.processId() == processId)
+				.findFirst().orElseThrow();
+		var generation = UUID.randomUUID();
+		long firstAt = System.currentTimeMillis();
+		var monitor = new io.openems.edge.bms.platform.calibration.DischargeStageMonitor();
+		var firstMeasurement = dischargeMeasurement(worker, generation, 1, firstAt);
+		var firstEvaluation = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				firstMeasurement, null, firstAt, 60);
+		assertTrue(store.persistWorkerEvaluation(worker,
+				new SampleWrite(firstMeasurement, firstEvaluation, "VALID", null, firstAt)));
+
+		var reloaded = store.activeWorkerEvents().stream().filter(value -> value.eventId() == eventId)
+				.findFirst().orElseThrow();
+		assertTrue(reloaded.runtimeCheckpoint().isJsonObject());
+		assertFalse(reloaded.processProperties().getAsJsonObject().has("checkpoint"));
+		var checkpoint = GSON.fromJson(reloaded.runtimeCheckpoint(),
+				io.openems.edge.bms.platform.calibration.DischargeStageMonitor.Checkpoint.class);
+		var secondAt = firstAt + 2_000;
+		var secondMeasurement = dischargeMeasurement(worker, generation, 2, secondAt);
+		var secondEvaluation = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				secondMeasurement, checkpoint, secondAt, 60);
+		assertFalse(store.persistWorkerEvaluation(worker,
+				new SampleWrite(secondMeasurement, secondEvaluation, "VALID", null, secondAt)));
+
+		var blockedEvaluation = new CalibrationStageEvaluation<>(secondEvaluation.checkpoint(),
+				List.of(CalibrationBlocker.CURRENT_STALE), List.of(), List.of(PersistenceReason.QUALITY_CHANGE),
+				Recommendation.BLOCKED);
+		var blockedAt = firstAt + 3_000;
+		var blockedMeasurement = dischargeMeasurement(worker, generation, 3, blockedAt);
+		assertTrue(store.persistWorkerEvaluation(worker, new SampleWrite(blockedMeasurement, blockedEvaluation,
+				"CURRENT_UNAVAILABLE", "CURRENT_STALE", blockedAt)));
+
+		var finalAt = firstAt + 10_000;
+		var finalMeasurement = dischargeMeasurement(worker, generation, 4, finalAt);
+		var finalEvaluation = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				finalMeasurement, secondEvaluation.checkpoint(), finalAt, 60);
+		assertTrue(store.persistWorkerEvaluation(worker,
+				new SampleWrite(finalMeasurement, finalEvaluation, "VALID", null, finalAt)));
+
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT runtime.snapshot_sequence,runtime.raw_used_ah,runtime.last_periodic_persisted_at,
+				(SELECT count(*) FROM jsonb_object_keys(runtime.latest_measurement->'cells')),
+				(runtime.latest_measurement->>'stringVoltageV')::numeric,
+				(runtime.latest_measurement #>> '{cells,1,voltageV}')::numeric,
+				(SELECT count(*) FROM jsonb_object_keys(process.properties->'latestMeasurement'->'cells')),
+				(process.properties->'latestMeasurement'->>'stringVoltageV')::numeric,
+				(SELECT count(*) FROM bms.calibration_sample WHERE calibration_process_id=?),
+				(SELECT count(*) FROM bms.calibration_sample_reason reason JOIN bms.calibration_sample sample
+					ON sample.id=reason.calibration_sample_id WHERE sample.calibration_process_id=?)
+			FROM bms.calibration_process_runtime runtime
+			JOIN bms.calibration_process process ON process.id=runtime.calibration_process_id
+			WHERE runtime.calibration_process_id=? AND runtime.attempt_number=0
+			""")) {
+			query.setLong(1, processId);
+			query.setLong(2, processId);
+			query.setLong(3, processId);
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(4, result.getLong(1));
+				assertTrue(result.getDouble(2) > 0.0);
+				assertEquals(finalAt, result.getTimestamp(3).toInstant().toEpochMilli());
+				assertEquals(2, result.getInt(4));
+				assertEquals(4.61, result.getDouble(5), 0.0);
+				assertEquals(2.30, result.getDouble(6), 0.0);
+				assertEquals(2, result.getInt(7));
+				assertEquals(4.61, result.getDouble(8), 0.0);
+				assertEquals(3, result.getInt(9));
+				assertEquals(4, result.getInt(10));
+			}
+		}
+
+		try (var connection = this.dataSource.getConnection(); var update = connection.prepareStatement(
+				"UPDATE bms.calibration_process SET attempt_number=1 WHERE id=?")) {
+			update.setLong(1, processId);
+			assertEquals(1, update.executeUpdate());
+		}
+		var staleAt = finalAt + 2_000;
+		var staleMeasurement = dischargeMeasurement(worker, generation, 5, staleAt);
+		var staleEvaluation = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				staleMeasurement, finalEvaluation.checkpoint(), staleAt, 60);
+		assertFalse(store.persistWorkerEvaluation(worker,
+				new SampleWrite(staleMeasurement, staleEvaluation, "VALID", null, staleAt)));
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT snapshot_sequence FROM bms.calibration_process_runtime
+			WHERE calibration_process_id=? AND attempt_number=0
+			""")) {
+			query.setLong(1, processId);
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(4, result.getLong(1));
+			}
+		}
+	}
+
+	@Test
 	public void activeWorkerEventLoadsPreviousCompletedMonthlyFloatCurrent() throws Exception {
 		var actorId = UUID.randomUUID();
 		var stringId = UUID.randomUUID();
@@ -732,7 +867,7 @@ public class CalibrationSchemaPostgresTest {
 			try (var event = connection.prepareStatement("""
 				INSERT INTO bms.calibration_event
 					(string_id,event_type,status,configuration_snapshot,created_by,created_by_name)
-				VALUES (?,'INITIAL_BASELINE','ACTIVE',?::jsonb,?,'Operator Name') RETURNING id
+				VALUES (?,'INITIAL_BASELINE','DRAFT',?::jsonb,?,'Operator Name') RETURNING id
 				""")) {
 				event.setObject(1, legacyStringId);
 				event.setString(2, GSON.toJson(baselineConfiguration()));
@@ -753,7 +888,7 @@ public class CalibrationSchemaPostgresTest {
 				}
 			}
 			try (var currentStage = connection.prepareStatement(
-					"UPDATE bms.calibration_event SET current_stage_id=? WHERE id=?")) {
+					"UPDATE bms.calibration_event SET current_stage_id=?,status='ACTIVE',started_at=now() WHERE id=?")) {
 				currentStage.setLong(1, legacyStageId);
 				currentStage.setLong(2, legacyEventId);
 				assertEquals(1, currentStage.executeUpdate());
@@ -1039,8 +1174,9 @@ public class CalibrationSchemaPostgresTest {
 		assertEquals(2, store.get(active.event().id()).event().eventVersion());
 		activateStage(active.event().id(), active.stages().stream()
 				.filter(value -> value.type() == CalibrationStageType.INITIAL_CHARGE).findFirst().orElseThrow().id());
-		assertThrows(IllegalArgumentException.class, () -> store.configureDemoTimeScale(
-				new ConfigureDemoTimeScaleCommand(active.event().id(), prerequisites.id(), 2, 1), actor));
+		long currentVersion = store.get(active.event().id()).event().eventVersion();
+		assertThrows(CalibrationConflictException.class, () -> store.configureDemoTimeScale(
+				new ConfigureDemoTimeScaleCommand(active.event().id(), prerequisites.id(), currentVersion, 1), actor));
 	}
 
 	@Test
@@ -1332,12 +1468,18 @@ public class CalibrationSchemaPostgresTest {
 
 	private static SampleWrite sampleWrite(WorkerEvent worker, long sequence, long capturedAt,
 			long currentMeasuredAt, CurrentQuality currentQuality, List<CalibrationBlocker> blockers, String marker) {
+		return sampleWrite(worker, UUID.randomUUID(), sequence, capturedAt, currentMeasuredAt, currentQuality,
+				blockers, marker);
+	}
+
+	private static SampleWrite sampleWrite(WorkerEvent worker, UUID generation, long sequence, long capturedAt,
+			long currentMeasuredAt, CurrentQuality currentQuality, List<CalibrationBlocker> blockers, String marker) {
 		var configuration = worker.configuration();
 		double rawCurrent = 0.05;
 		var cells = Map.of(
 				1, new CalibrationMeasurement.Cell(1, 2.30, 25.0, 1_000, 90.0, 95.0, 1_000.0, null),
 				2, new CalibrationMeasurement.Cell(2, 2.31, 25.0, 1_001, 89.0, 94.0, 1_001.0, null));
-		var measurement = new CalibrationMeasurement(UUID.randomUUID(), sequence, capturedAt,
+		var measurement = new CalibrationMeasurement(generation, sequence, capturedAt,
 				configuration.cellCount(), 25.0, rawCurrent,
 				configuration.currentDirection().toDomainCurrent(rawCurrent), currentMeasuredAt, currentQuality,
 				currentQuality == CurrentQuality.FRESH ? null : "CURRENT_VALUE_RETAINED",
@@ -1350,6 +1492,19 @@ public class CalibrationSchemaPostgresTest {
 		var quality = blockers.contains(CalibrationBlocker.CURRENT_STALE) ? "CURRENT_UNAVAILABLE"
 				: blockers.isEmpty() ? "VALID" : "INVALID";
 		return new SampleWrite(measurement, evaluation, quality, blockerReason, capturedAt);
+	}
+
+	private static CalibrationMeasurement dischargeMeasurement(WorkerEvent worker, UUID generation, long sequence,
+			long capturedAt) {
+		var configuration = worker.configuration();
+		double rawCurrent = configuration.currentDirection() == DischargeCurrentDirection.NEGATIVE ? -10.0 : 10.0;
+		var cells = Map.of(
+				1, new CalibrationMeasurement.Cell(1, 2.30, 25.0, 1_000, 90.0, 95.0, 1_000.0, null),
+				2, new CalibrationMeasurement.Cell(2, 2.31, 25.0, 1_001, 89.0, 94.0, 1_001.0, null));
+		return new CalibrationMeasurement(generation, sequence, capturedAt, configuration.cellCount(), 25.0,
+				rawCurrent, configuration.currentDirection().toDomainCurrent(rawCurrent), capturedAt,
+				CurrentQuality.FRESH, null, configuration.currentDirection(), configuration.mappingVersion(), 90.0, 95.0,
+				4.61, 2.30, 2.305, 25.0, 1_000.5, cells, null);
 	}
 
 	private void assertWorkerState(long eventId, long stageId, int sampleCount, int measurementRevision,

@@ -327,9 +327,11 @@ public class CalibrationEventStore {
 				UNION ALL SELECT 1 FROM bms.calibration_sample WHERE calibration_event_id=?
 				UNION ALL SELECT 1 FROM bms.calibration_manual_evidence WHERE calibration_event_id=?
 				UNION ALL SELECT 1 FROM bms.calibration_report WHERE calibration_event_id=?
+				UNION ALL SELECT 1 FROM bms.calibration_cell_cutoff_crossing WHERE calibration_event_id=?
+				UNION ALL SELECT 1 FROM bms.calibration_curve_version WHERE calibration_event_id=?
 			)
 			""")) {
-			for (int index = 1; index <= 5; index++) query.setLong(index, eventId);
+			for (int index = 1; index <= 7; index++) query.setLong(index, eventId);
 			try (var result = query.executeQuery()) {
 				result.next();
 				return result.getBoolean(1);
@@ -1338,6 +1340,7 @@ public class CalibrationEventStore {
 					WHERE prerequisite.calibration_event_id=e.id AND prerequisite.stage_type='PREREQUISITES'),1),
 				st.stage_type,st.state,st.properties,
 				pm.event_id,pm.float_current_a,pm.measurement_time,cp.id,cp.attempt_number,cp.state,cp.sampling_policy,cp.properties
+				,rt.checkpoint_data
 			FROM bms.calibration_event e JOIN bms.calibration_stage st ON st.id=e.current_stage_id
 			LEFT JOIN bms.calibration_process cp ON cp.calibration_stage_id=st.id AND cp.state IN ('ACTIVE','BLOCKED')
 			JOIN bms.bms_string s ON s.id=e.string_id
@@ -1351,6 +1354,8 @@ public class CalibrationEventStore {
 					AND cs.quality='VALID' AND cs.domain_current_a IS NOT NULL
 				ORDER BY pe.closed_at DESC NULLS LAST,pe.id DESC,cs.measurement_time DESC,cs.id DESC LIMIT 1
 			) pm ON true
+			LEFT JOIN bms.calibration_process_runtime rt
+				ON rt.calibration_process_id=cp.id AND rt.attempt_number=cp.attempt_number
 			WHERE e.status IN ('ACTIVE','BLOCKED') AND st.state IN ('ACTIVE','BLOCKED')
 				AND (e.event_type NOT IN ('INITIAL_BASELINE','SIX_MONTH_INSPECTION') OR cp.id IS NOT NULL)
 			"""); var result = query.executeQuery()) {
@@ -1364,7 +1369,7 @@ public class CalibrationEventStore {
 						timestampMillis(result.getTimestamp(12)), result.getObject(13, Long.class),
 						result.getObject(14, Integer.class),
 						result.getString(15) == null ? null : ProcessState.valueOf(result.getString(15)), result.getString(16),
-						parse(result.getString(17))));
+						parse(result.getString(17)), parse(result.getString(18))));
 			}
 		}
 		return List.copyOf(events);
@@ -1420,13 +1425,19 @@ public class CalibrationEventStore {
 				boolean currentStaleAlreadyPersisted = false;
 				boolean stageWasBlocked = false;
 				List<String> persistedBlockers = List.of();
+				boolean runtimeExists = false;
+				String persistedQualitySignature = null;
 				try (var latest = c.prepareStatement("""
 					SELECT process.properties #>> '{checkpoint,lastCurrentMeasuredAt}',
 						latest.current_measured_at,periodic.created_at,
 						COALESCE(jsonb_exists(stage.blocker_detail,'CURRENT_STALE'),false),
-						stage.blocker_code IS NOT NULL,stage.blocker_detail
+						stage.blocker_code IS NOT NULL,stage.blocker_detail,
+						runtime.calibration_process_id IS NOT NULL,runtime.last_current_measured_at,
+						runtime.last_periodic_persisted_at,runtime.quality_signature
 					FROM bms.calibration_stage stage
 					LEFT JOIN bms.calibration_process process ON process.id=?
+					LEFT JOIN bms.calibration_process_runtime runtime
+						ON runtime.calibration_process_id=process.id AND runtime.attempt_number=process.attempt_number
 					LEFT JOIN LATERAL
 						(SELECT current_measured_at FROM bms.calibration_sample
 							 WHERE calibration_event_id=? AND calibration_stage_id=?
@@ -1461,6 +1472,16 @@ public class CalibrationEventStore {
 							currentStaleAlreadyPersisted = result.getBoolean(4);
 							stageWasBlocked = result.getBoolean(5);
 							persistedBlockers = strings(parse(result.getString(6)));
+							runtimeExists = result.getBoolean(7);
+							if (runtimeExists) {
+								var runtimeMeasuredAt = result.getTimestamp(8);
+								lastCurrentMeasuredAt = runtimeMeasuredAt == null ? null
+										: runtimeMeasuredAt.toInstant().toEpochMilli();
+								var runtimePeriodicAt = result.getTimestamp(9);
+								lastPersistedAt = runtimePeriodicAt == null ? null
+										: runtimePeriodicAt.toInstant().toEpochMilli();
+								persistedQualitySignature = result.getString(10);
+							}
 						}
 					}
 				}
@@ -1475,8 +1496,10 @@ public class CalibrationEventStore {
 								CalibrationDischargeSampling.calibrationMinutes(expected.processProperties()),
 								expected.demoTimeScaleFactor())
 						: expected.configuration().sampleIntervalSeconds();
-				boolean qualityChanged = !persistedBlockers.equals(write.evaluation().blockers().stream()
-						.map(Enum::name).toList());
+				String qualitySignature = qualitySignature(write);
+				boolean qualityChanged = runtimeExists
+						? !java.util.Objects.equals(persistedQualitySignature, qualitySignature)
+						: !persistedBlockers.equals(write.evaluation().blockers().stream().map(Enum::name).toList());
 				var persistenceReasons = CalibrationSamplePersistencePolicy.reasonsToPersist(write.evaluation(),
 						write.evaluatedAtMillis(), lastPersistedAt, qualityChanged, samplingPolicy,
 						persistenceIntervalSeconds);
@@ -1487,6 +1510,8 @@ public class CalibrationEventStore {
 					insertSampleReasons(c, sampleId, persistenceReasons, write.evaluation().milestones());
 					insertCells(c, sampleId, write.measurement());
 				}
+				upsertProcessRuntime(c, expected, write, qualitySignature, lastPersistedAt,
+						persistenceReasons.contains(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE));
 				var blockers = GSON.toJsonTree(write.evaluation().blockers());
 				var state = write.evaluation().blockers().isEmpty() ? StageState.ACTIVE : StageState.BLOCKED;
 				boolean automaticCompletion = expected.processId() != null && state == StageState.ACTIVE
@@ -1932,12 +1957,16 @@ public class CalibrationEventStore {
 					ON sample.id=reason.calibration_sample_id WHERE sample.calibration_event_id=?),
 				(SELECT count(*) FROM bms.calibration_cell_sample c JOIN bms.calibration_sample s
 					ON s.id=c.calibration_sample_id WHERE s.calibration_event_id=?),
+				(SELECT count(*) FROM bms.calibration_cell_cutoff_crossing WHERE calibration_event_id=?),
+				(SELECT count(*) FROM bms.calibration_curve_version WHERE calibration_event_id=?),
+				(SELECT count(*) FROM bms.calibration_curve_point point JOIN bms.calibration_curve_version curve
+					ON curve.id=point.curve_version_id WHERE curve.calibration_event_id=?),
 				(SELECT min(id) FROM bms.calibration_sample WHERE calibration_event_id=?),
 				(SELECT max(id) FROM bms.calibration_sample WHERE calibration_event_id=?),
 				(SELECT min(measurement_time) FROM bms.calibration_sample WHERE calibration_event_id=?),
 				(SELECT max(measurement_time) FROM bms.calibration_sample WHERE calibration_event_id=?)
 			""")) {
-			for (var parameter = 1; parameter <= 9; parameter++) {
+			for (var parameter = 1; parameter <= 12; parameter++) {
 				query.setLong(parameter, eventId);
 			}
 			try (var result = query.executeQuery()) {
@@ -1948,13 +1977,16 @@ public class CalibrationEventStore {
 				manifest.addProperty("sampleCount", result.getLong(3));
 				manifest.addProperty("sampleReasonCount", result.getLong(4));
 				manifest.addProperty("cellSampleCount", result.getLong(5));
-				addNullable(manifest, "firstSampleId", result.getObject(6, Long.class));
-				addNullable(manifest, "lastSampleId", result.getObject(7, Long.class));
-				addNullable(manifest, "firstMeasurementAt", instant(result.getTimestamp(8)));
-				addNullable(manifest, "lastMeasurementAt", instant(result.getTimestamp(9)));
+				manifest.addProperty("cellCutoffCrossingCount", result.getLong(6));
+				manifest.addProperty("curveVersionCount", result.getLong(7));
+				manifest.addProperty("curvePointCount", result.getLong(8));
+				addNullable(manifest, "firstSampleId", result.getObject(9, Long.class));
+				addNullable(manifest, "lastSampleId", result.getObject(10, Long.class));
+				addNullable(manifest, "firstMeasurementAt", instant(result.getTimestamp(11)));
+				addNullable(manifest, "lastMeasurementAt", instant(result.getTimestamp(12)));
 				manifest.addProperty("historyMethod", "bms.calibration.history");
 				manifest.addProperty("samplesMethod", "bms.calibration.samples");
-				manifest.addProperty("auditStorage", "bms.calibration_transition,bms.calibration_manual_evidence,bms.calibration_sample,bms.calibration_sample_reason,bms.calibration_cell_sample");
+				manifest.addProperty("auditStorage", "bms.calibration_transition,bms.calibration_manual_evidence,bms.calibration_sample,bms.calibration_sample_reason,bms.calibration_cell_sample,bms.calibration_cell_cutoff_crossing,bms.calibration_curve_version,bms.calibration_curve_point");
 				return manifest;
 			}
 		}
@@ -2094,31 +2126,107 @@ public class CalibrationEventStore {
 	private static boolean isActiveProcess(Connection connection, WorkerEvent expected) throws SQLException {
 		try (var query = connection.prepareStatement("""
 			SELECT 1 FROM bms.calibration_process WHERE id=? AND calibration_event_id=? AND calibration_stage_id=?
-				AND state IN ('ACTIVE','BLOCKED')
+				AND attempt_number=? AND state IN ('ACTIVE','BLOCKED')
 			""")) {
 			query.setLong(1, expected.processId());
 			query.setLong(2, expected.eventId());
 			query.setLong(3, expected.stageId());
+			query.setInt(4, expected.processAttemptNumber());
 			try (var result = query.executeQuery()) {
 				return result.next();
 			}
 		}
 	}
 
+	/**
+	 * A signature is deliberately categorical. Raw amperage and FRESH/RETAINED
+	 * publication state are excluded because they can change on every calculator
+	 * cycle without representing a new audit condition.
+	 */
+	static String qualitySignature(SampleWrite write) {
+		var signature = new JsonObject();
+		signature.addProperty("quality", write.quality());
+		signature.add("blockers", GSON.toJsonTree(write.evaluation().blockers().stream().map(Enum::name).toList()));
+		signature.addProperty("currentDirection", write.measurement().currentDirection().name());
+		return GSON.toJson(signature);
+	}
+
+	/** Persists mutable integration state without appending a full cell sample. */
+	private static void upsertProcessRuntime(Connection connection, WorkerEvent expected, SampleWrite write,
+			String qualitySignature, Long previousLastPeriodicAt, boolean periodicPersisted) throws SQLException {
+		if (expected.processId() == null || expected.processAttemptNumber() == null
+				|| expected.stageType() != CalibrationStageType.DISCHARGE) {
+			return;
+		}
+		var measurement = write.measurement();
+		var discharge = write.evaluation().checkpoint() instanceof DischargeStageMonitor.Checkpoint value ? value : null;
+		int nextMilestone = discharge == null ? 5 : Math.min(105, discharge.lastDodMilestonePercent() + 5);
+		try (var upsert = connection.prepareStatement("""
+			INSERT INTO bms.calibration_process_runtime
+				(calibration_process_id,attempt_number,snapshot_generation,snapshot_sequence,last_captured_at,
+				 last_current_measured_at,last_domain_current_a,last_delta_ah,raw_used_ah,official_used_ah,
+				 last_periodic_persisted_at,next_dod_milestone_percent,quality_signature,checkpoint_data,
+				 latest_measurement,updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,now())
+			ON CONFLICT (calibration_process_id,attempt_number) DO UPDATE SET
+				snapshot_generation=EXCLUDED.snapshot_generation,
+				snapshot_sequence=EXCLUDED.snapshot_sequence,
+				last_captured_at=EXCLUDED.last_captured_at,
+				last_current_measured_at=EXCLUDED.last_current_measured_at,
+				last_domain_current_a=EXCLUDED.last_domain_current_a,
+				last_delta_ah=EXCLUDED.last_delta_ah,
+				raw_used_ah=EXCLUDED.raw_used_ah,
+				official_used_ah=EXCLUDED.official_used_ah,
+				last_periodic_persisted_at=CASE WHEN ? THEN EXCLUDED.last_periodic_persisted_at
+					ELSE bms.calibration_process_runtime.last_periodic_persisted_at END,
+				next_dod_milestone_percent=EXCLUDED.next_dod_milestone_percent,
+				quality_signature=EXCLUDED.quality_signature,
+				checkpoint_data=EXCLUDED.checkpoint_data,
+				latest_measurement=EXCLUDED.latest_measurement,
+				updated_at=now()
+			""")) {
+			upsert.setLong(1, expected.processId());
+			upsert.setInt(2, expected.processAttemptNumber());
+			upsert.setObject(3, measurement.snapshotGeneration());
+			upsert.setLong(4, measurement.snapshotSequence());
+			upsert.setTimestamp(5, Timestamp.from(Instant.ofEpochMilli(measurement.capturedAt())));
+			upsert.setTimestamp(6, measurement.currentMeasuredAt() == null ? null
+					: Timestamp.from(Instant.ofEpochMilli(measurement.currentMeasuredAt())));
+			setNullableDouble(upsert, 7, measurement.domainCurrentA());
+			setNullableDouble(upsert, 8, discharge == null ? null : discharge.lastDeltaAh());
+			double rawUsedAh = discharge == null ? 0.0 : discharge.rawUsedAh();
+			upsert.setDouble(9, rawUsedAh);
+			upsert.setDouble(10, rawUsedAh);
+			Long periodicAt = periodicPersisted ? write.evaluatedAtMillis() : previousLastPeriodicAt;
+			upsert.setTimestamp(11, periodicAt == null ? null : Timestamp.from(Instant.ofEpochMilli(periodicAt)));
+			upsert.setInt(12, nextMilestone);
+			upsert.setString(13, qualitySignature);
+			upsert.setObject(14, jsonb(GSON.toJsonTree(write.evaluation().checkpoint())));
+			upsert.setObject(15, jsonb(GSON.toJsonTree(measurement)));
+			upsert.setBoolean(16, periodicPersisted);
+			upsert.executeUpdate();
+		}
+	}
+
 	private static void updateProcessEvaluation(Connection connection, WorkerEvent expected, SampleWrite write,
 			StageState stageState) throws SQLException {
 		var properties = new JsonObject();
-		properties.add("checkpoint", GSON.toJsonTree(write.evaluation().checkpoint()));
+		if (expected.stageType() != CalibrationStageType.DISCHARGE) {
+			properties.add("checkpoint", GSON.toJsonTree(write.evaluation().checkpoint()));
+		}
 		properties.add("blockers", GSON.toJsonTree(write.evaluation().blockers()));
 		properties.addProperty("recommendation", write.evaluation().recommendation().name());
 		properties.add("latestMeasurement", GSON.toJsonTree(write.measurement()));
 		try (var update = connection.prepareStatement("""
-			UPDATE bms.calibration_process SET state=?,properties=properties || ?,updated_at=now()
+			UPDATE bms.calibration_process SET state=?,properties=
+				CASE WHEN ? THEN (properties-'checkpoint') || ? ELSE properties || ? END,updated_at=now()
 			WHERE id=? AND state IN ('ACTIVE','BLOCKED')
 			""")) {
 			update.setString(1, stageState == StageState.ACTIVE ? ProcessState.ACTIVE.name() : ProcessState.BLOCKED.name());
-			update.setObject(2, jsonb(properties));
-			update.setLong(3, expected.processId());
+			update.setBoolean(2, expected.stageType() == CalibrationStageType.DISCHARGE);
+			update.setObject(3, jsonb(properties));
+			update.setObject(4, jsonb(properties));
+			update.setLong(5, expected.processId());
 			if (update.executeUpdate() != 1) throw new IllegalStateException("Calibration process was changed concurrently");
 		}
 	}

@@ -40,8 +40,8 @@ final class CalibrationSamplePersistencePolicy {
 		}
 		// A healthy reading generally carries PERIODIC_SAMPLE only. Persist it
 		// immediately when it clears or changes the prior blocker signature.
-		if (qualityChanged && reasons.isEmpty()
-				&& evaluation.persistenceReasons().contains(PersistenceReason.PERIODIC_SAMPLE)) {
+		if (qualityChanged && evaluation.persistenceReasons().contains(PersistenceReason.PERIODIC_SAMPLE)
+				&& !reasons.contains(PersistenceReason.QUALITY_CHANGE)) {
 			reasons.add(PersistenceReason.QUALITY_CHANGE);
 		}
 		return List.copyOf(reasons);

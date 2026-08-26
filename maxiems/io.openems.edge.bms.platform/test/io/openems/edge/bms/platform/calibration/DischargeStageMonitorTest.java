@@ -91,6 +91,25 @@ public class DischargeStageMonitorTest {
 	}
 
 	@Test
+	public void sameGenerationAfterWorkerDowntimeBecomesAnchorWithoutIntegratingGap() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var monitor = new DischargeStageMonitor();
+		var first = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 100, CalibrationTestFixtures.BASE_TIME, 12.0, 25.0,
+						2.0, 2.0, 2.0),
+				null, CalibrationTestFixtures.BASE_TIME);
+		long afterDowntime = CalibrationTestFixtures.BASE_TIME
+				+ (configuration.sampleIntervalSeconds() + 30L) * 1_000L;
+		var anchored = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 101, afterDowntime, 12.0, 25.0, 2.0, 2.0, 2.0),
+				first.checkpoint(), afterDowntime);
+
+		assertTrue(anchored.blockers().isEmpty());
+		assertEquals(first.checkpoint().rawUsedAh(), anchored.checkpoint().rawUsedAh(), 0.0);
+		assertEquals(0.0, anchored.checkpoint().lastDeltaAh(), 0.0);
+	}
+
+	@Test
 	public void cutoffUsesLowestVoltageThenCellIdAndFreezesEndpoint() {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var monitor = new DischargeStageMonitor();

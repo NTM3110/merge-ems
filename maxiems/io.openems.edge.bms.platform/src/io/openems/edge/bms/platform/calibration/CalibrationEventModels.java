@@ -184,7 +184,17 @@ public final class CalibrationEventModels {
 			CalibrationEventConfiguration configuration, int demoTimeScaleFactor, CalibrationStageType stageType, StageState stageState,
 			JsonElement checkpoint, Long previousMonthlyEventId, Double previousMonthlyFloatCurrentA,
 			Long previousMonthlyMeasuredAt, Long processId, Integer processAttemptNumber, ProcessState processState, String samplingPolicy,
-			JsonElement processProperties) {
+			JsonElement processProperties, JsonElement runtimeCheckpoint) {
+		public WorkerEvent(long eventId, long stageId, UUID stringId, String stringKey,
+				CalibrationEventConfiguration configuration, int demoTimeScaleFactor, CalibrationStageType stageType,
+				StageState stageState, JsonElement checkpoint, Long previousMonthlyEventId,
+				Double previousMonthlyFloatCurrentA, Long previousMonthlyMeasuredAt, Long processId,
+				Integer processAttemptNumber, ProcessState processState, String samplingPolicy,
+				JsonElement processProperties) {
+			this(eventId, stageId, stringId, stringKey, configuration, demoTimeScaleFactor, stageType, stageState,
+					checkpoint, previousMonthlyEventId, previousMonthlyFloatCurrentA, previousMonthlyMeasuredAt,
+					processId, processAttemptNumber, processState, samplingPolicy, processProperties, null);
+		}
 	}
 
 	public record SampleWrite(CalibrationMeasurement measurement, CalibrationStageEvaluation<?> evaluation,

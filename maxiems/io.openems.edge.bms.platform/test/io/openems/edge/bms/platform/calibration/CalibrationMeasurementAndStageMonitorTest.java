@@ -79,6 +79,10 @@ public class CalibrationMeasurementAndStageMonitorTest {
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.QUALITY_CHANGE),
 				CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 1,
 						persistedAt, true, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
+		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE,
+				CalibrationStageEvaluation.PersistenceReason.QUALITY_CHANGE),
+				CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 10_000,
+						persistedAt, true, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
 		assertTrue(CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 20_000,
 				persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.FINAL_SNAPSHOT, 10).isEmpty());
 		var finalSnapshot = new CalibrationStageEvaluation<>(null, List.of(), List.of(),
@@ -93,6 +97,10 @@ public class CalibrationMeasurementAndStageMonitorTest {
 				Recommendation.CONTINUE);
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.DOD_MILESTONE_5_PERCENT),
 				CalibrationSamplePersistencePolicy.reasonsToPersist(milestone, persistedAt + 5_000,
+						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
+		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE,
+				CalibrationStageEvaluation.PersistenceReason.DOD_MILESTONE_5_PERCENT),
+				CalibrationSamplePersistencePolicy.reasonsToPersist(milestone, persistedAt + 10_000,
 						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
 		assertEquals(600, CalibrationDischargeSampling.wallClockSeconds(10, CalibrationDemoTimeScale.REAL_TIME));
 		assertEquals(10, CalibrationDischargeSampling.wallClockSeconds(10,
