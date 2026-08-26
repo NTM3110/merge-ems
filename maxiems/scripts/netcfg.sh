@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Applies one BMS WAN interface through NetworkManager.
 # Usage: netcfg.sh <interface> dhcp
-#        netcfg.sh <interface> static <address> <mask-or-prefix> <gateway> [dns1] [dns2]
+#        netcfg.sh <interface> static <address> <mask-or-prefix> <gateway-or-empty> [dns1] [dns2]
 set -euo pipefail
 
 iface="${1:?interface is required}"
@@ -28,7 +28,7 @@ case "$mode" in
     [[ $# -eq 2 ]] || { echo "DHCP accepts no additional arguments." >&2; exit 2; }
     ;;
   static)
-    [[ $# -ge 5 && $# -le 7 ]] || { echo "Static requires address, mask/prefix, gateway, and up to two DNS servers." >&2; exit 2; }
+    [[ $# -ge 5 && $# -le 7 ]] || { echo "Static requires address, mask/prefix, an optional gateway argument, and up to two DNS servers." >&2; exit 2; }
     address="$3"
     mask="$4"
     gateway="$5"

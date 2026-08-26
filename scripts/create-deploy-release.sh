@@ -27,7 +27,7 @@ fi
 
 release_root="$repo_root/releases/maxiems-deploy-$version"
 edge_jar="$repo_root/maxiems/build/openems-edge.jar"
-ui_dist="$repo_root/maxicom-bms-svelte/dist"
+ui_dist="$repo_root/maxicom-frontend/build"
 deployment_assets=(
     "$repo_root/release.txt"
     "$repo_root/deploy/config-seed/Bridge/Modbus/Serial/10f3b19d-e5d4-48d1-86b8-94f102874c61.config"
@@ -45,6 +45,8 @@ deployment_assets=(
     "$repo_root/maxiems/scripts/maxiems-keyboard"
     "$repo_root/maxiems/scripts/maxiems-keyboard-controller"
     "$repo_root/scripts/wvkbd-mobintl"
+    "$repo_root/maxiems/io.openems.edge.modem.4g/scripts/openems-update-modem-ppp"
+    "$repo_root/maxicom-frontend/static/config/device-config.bms.example.json"
 )
 
 [[ ! -e "$release_root" ]] || {
@@ -54,6 +56,19 @@ deployment_assets=(
 for asset in "${deployment_assets[@]}"; do
     [[ -f "$asset" ]] || { printf 'Required deployment asset is missing: %s\n' "$asset" >&2; exit 1; }
 done
+ppp_helper="$repo_root/maxiems/io.openems.edge.modem.4g/scripts/openems-update-modem-ppp"
+IFS= read -r ppp_helper_shebang < "$ppp_helper"
+[[ "$ppp_helper_shebang" == '#!/usr/bin/python3' ]] || {
+    printf 'PPP helper must use a Linux-compatible Python shebang: %s\n' "$ppp_helper" >&2
+    exit 1
+}
+python3 - "$ppp_helper" <<'PY'
+import ast
+import pathlib
+import sys
+
+ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"), filename=sys.argv[1])
+PY
 [[ -x "$repo_root/scripts/wvkbd-mobintl" ]] || {
     printf 'AArch64 keyboard binary is not executable: %s\n' "$repo_root/scripts/wvkbd-mobintl" >&2
     exit 1
@@ -118,9 +133,9 @@ else
     [[ -f "$edge_jar" ]] || { printf 'Edge JAR was not produced: %s\n' "$edge_jar" >&2; exit 1; }
 fi
 
-printf 'Checking and building static BMS UI...\n'
-(cd "$repo_root/maxicom-bms-svelte" && npm run check)
-(cd "$repo_root/maxicom-bms-svelte" && env -u VITE_OPENEMS_WS_URL npm run build)
+printf 'Checking and building MaxiCom frontend with the BMS profile...\n'
+(cd "$repo_root/maxicom-frontend" && npm run check)
+(cd "$repo_root/maxicom-frontend" && env -u VITE_OPENEMS_WS_URL npm run build)
 [[ -d "$ui_dist" ]] || { printf 'UI build directory was not produced: %s\n' "$ui_dist" >&2; exit 1; }
 
 mkdir -p "$release_root"/{edge,ui,helpers}
@@ -132,6 +147,20 @@ else
     install -m 0644 "$edge_jar" "$release_root/edge/openems-edge.jar"
 fi
 cp -a "$ui_dist/." "$release_root/ui/"
+install -D -m 0644 "$repo_root/maxicom-frontend/static/config/device-config.bms.example.json" \
+	"$release_root/ui/config/device-config.json"
+python3 - "$release_root/ui/config/device-config.json" <<'PY'
+import json
+import pathlib
+import sys
+
+profile = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+expected = ["dashboard", "battery-strings", "assets", "serial-tcp", "network", "calibration", "alerts", "maintenance"]
+if profile.get("device", {}).get("product") != "bms":
+    raise SystemExit("Deployed UI profile is not BMS")
+if profile.get("navigation", {}).get("enabledItems") != expected:
+    raise SystemExit("Deployed BMS navigation does not match device-config.bms.example.json")
+PY
 if [[ -z "$reuse_runtime_from" ]]; then
     install -m 0750 "$repo_root/maxiems/scripts/netcfg.sh" "$release_root/helpers/maxiems-netcfg"
     install -m 0750 "$repo_root/maxiems/scripts/maxiems-wifi" "$release_root/helpers/maxiems-wifi"
@@ -139,6 +168,8 @@ if [[ -z "$reuse_runtime_from" ]]; then
     install -m 0750 "$repo_root/maxiems/scripts/maxiems-keyboard" "$release_root/helpers/maxiems-keyboard"
     install -m 0755 "$repo_root/maxiems/scripts/maxiems-keyboard-controller" "$release_root/helpers/maxiems-keyboard-controller"
     install -m 0755 "$repo_root/scripts/wvkbd-mobintl" "$release_root/helpers/wvkbd-mobintl"
+    install -m 0750 "$repo_root/maxiems/io.openems.edge.modem.4g/scripts/openems-update-modem-ppp" \
+		"$release_root/helpers/openems-update-modem-ppp"
 fi
 cp -a "$repo_root/deploy" "$release_root/deploy"
 
@@ -153,10 +184,10 @@ version=$version
 git_revision=$git_revision
 built_at_utc=$build_time
 edge_build_command=$edge_build_metadata
-ui_source=maxicom-bms-svelte
+ui_source=maxicom-frontend
 ui_check_command=npm run check
 ui_build_command=npm run build
-ui_websocket_url=ws(s)://browser-host:8085
+ui_websocket_url=ws(s)://browser-host/openems -> 127.0.0.1:8085
 EOF
 if [[ -n "$reuse_runtime_from" ]]; then
     printf 'runtime_source_version=%s\n' "$runtime_source_version" >> "$release_root/BUILD-METADATA"

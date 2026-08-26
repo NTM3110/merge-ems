@@ -80,6 +80,12 @@ assert_command 'connection up uuid uuid-managed '
 run_helper existing static 192.168.10.2 255.255.255.0 192.168.10.1
 assert_command 'connection modify uuid uuid-managed ipv4.method manual ipv4.addresses 192.168.10.2/24 ipv4.gateway 192.168.10.1 ipv4.dns 192.168.10.1 '
 
+run_helper existing static 192.168.10.2 255.255.255.0 ''
+assert_command "connection modify uuid uuid-managed ipv4.method manual ipv4.addresses 192.168.10.2/24 ipv4.gateway '' ipv4.dns '' "
+
+run_helper existing static 192.168.10.2 24 '' 1.1.1.1 8.8.8.8
+assert_command "connection modify uuid uuid-managed ipv4.method manual ipv4.addresses 192.168.10.2/24 ipv4.gateway '' ipv4.dns 1.1.1.1\,8.8.8.8 "
+
 if run_helper wrong-interface dhcp >"$tmp/error" 2>&1; then
   echo 'Wrong-interface managed profile was accepted.' >&2
   exit 1

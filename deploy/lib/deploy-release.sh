@@ -372,6 +372,16 @@ service.factoryPid="Controller.Bms.ModbusTcp"
 service.pid="Controller.Bms.ModbusTcp.maxiems-bms"
 unitId=I"1"
 '''
+elif kind == "modem":
+    text = '''alias="4G Modem"
+apn="v-internet"
+enabled=B"true"
+id="modem4g0"
+password=""
+service.factoryPid="Modem.4G.Manager"
+service.pid="Modem.4G.Manager.modem4g0"
+username=""
+'''
 else:
     raise SystemExit(f"Unknown bootstrap config kind: {kind}")
 fd, temporary = tempfile.mkstemp(prefix=".maxiems-bootstrap-", dir=path.parent)
@@ -448,6 +458,10 @@ if [[ "$mode" == fresh ]] && (( ${#config_entries[@]} == 0 )); then
 elif (( ${#config_entries[@]} > 0 )); then
 	echo 'Preserving existing MaxiEMS runtime configuration; first-install seeds were not applied.'
 fi
+install -d -m 0770 -o root -g openems \
+	/etc/maxiems/config/BMS/Huasu/TA \
+	/etc/maxiems/config/BMS/Huasu/TC \
+	/etc/maxiems/config/Controller/BmsHuasuTc/BulkCreator
 install -d -m 0750 -o openems -g openems /var/lib/maxiems
 install -d -m 0755 -o root -g root /opt/maxiems/releases
 
@@ -480,8 +494,9 @@ write_bootstrap_config_if_missing /etc/maxiems/config/io/openems/edge/bms/platfo
 write_bootstrap_config_if_missing /etc/maxiems/config/io/openems/edge/bms/platform/auth/PlatformAuthenticationServiceImpl.config authentication
 write_bootstrap_config_if_missing /etc/maxiems/config/Controller/Api/Websocket/maxiems-bms.config websocket
 write_bootstrap_config_if_missing /etc/maxiems/config/Controller/BmsModbusTcp/maxiems-bms.config bms-modbus
+write_bootstrap_config_if_missing /etc/maxiems/config/Modem/4G/Manager/modem4g0.config modem
 
-for helper in maxiems-netcfg maxiems-wifi maxiems-gpio maxiems-keyboard; do
+for helper in maxiems-netcfg maxiems-wifi maxiems-gpio maxiems-keyboard openems-update-modem-ppp; do
 	install -m 0750 -o root -g openems "$target/helpers/$helper" "/usr/local/sbin/$helper"
 done
 # Validate the candidate before replacing the active sudoers policy. A malformed

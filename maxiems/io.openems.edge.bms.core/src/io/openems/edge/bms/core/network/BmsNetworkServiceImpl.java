@@ -78,7 +78,7 @@ public class BmsNetworkServiceImpl implements BmsNetworkService {
 	private NetworkPort readPort(ConfiguredPort port) throws OpenemsException {
 		if (!Files.isDirectory(Path.of("/sys/class/net", port.interfaceName()))) {
 			return new NetworkPort(port.id(), port.name(), port.interfaceName(), false, false, "Unavailable",
-					"Configured interface is unavailable: " + port.interfaceName(), null, null, null, null, "unknown");
+					"Configured interface is unavailable: " + port.interfaceName(), null, null, null, null, "UNKNOWN");
 		}
 
 		var errors = new ArrayList<String>();
@@ -105,18 +105,14 @@ public class BmsNetworkServiceImpl implements BmsNetworkService {
 			errors.add(profiles.error());
 		}
 
-		var mode = "dhcp";
+		var mode = "DHCP";
 		if (profileUuid != null) {
 			var methodResult = this.tryCommand("nmcli", "-g", "ipv4.method", "connection", "show", "uuid", profileUuid);
 			if (methodResult.success()) {
-				mode = switch (methodResult.output().trim().toLowerCase(Locale.ROOT)) {
-				case "auto" -> "dhcp";
-				case "manual" -> "static";
-				default -> "unknown";
-				};
+				mode = apiMode(methodResult.output());
 			} else {
 				errors.add(methodResult.error());
-				mode = "unknown";
+				mode = "UNKNOWN";
 			}
 		}
 
@@ -176,29 +172,33 @@ public class BmsNetworkServiceImpl implements BmsNetworkService {
 
 	private void apply(ConfiguredPort port, NetworkUpdate update) throws OpenemsException {
 		this.requireInterface(port.interfaceName());
+		this.command(applyCommand(this.scriptPath(), port.interfaceName(), update).toArray(String[]::new));
+	}
+
+	static List<String> applyCommand(Path scriptPath, String interfaceName, NetworkUpdate update)
+			throws OpenemsException {
 		var mode = update.mode() == null ? "" : update.mode().trim().toLowerCase(Locale.ROOT);
 		var args = new ArrayList<String>();
 		// The Edge JVM stays unprivileged. sudoers permits only this root-owned
 		// helper for the explicitly configured interface and supported modes.
 		args.add("sudo");
 		args.add("-n");
-		args.add(this.scriptPath().toString());
-		args.add(port.interfaceName());
+		args.add(scriptPath.toString());
+		args.add(interfaceName);
 		if (mode.equals("dhcp")) {
 			args.add("dhcp");
 		} else if (mode.equals("static")) {
 			require(update.ipAddress(), "ipAddress");
 			require(update.subnetMask(), "subnetMask");
-			require(update.gateway(), "gateway");
 			args.add("static");
 			args.add(update.ipAddress().trim());
 			args.add(update.subnetMask().trim());
-			args.add(update.gateway().trim());
+			args.add(update.gateway() == null ? "" : update.gateway().trim());
 			for (var server : splitDns(update.dns())) args.add(server);
 		} else {
 			throw new OpenemsException("Mode must be DHCP or STATIC");
 		}
-		this.command(args.toArray(String[]::new));
+		return List.copyOf(args);
 	}
 
 	private Path scriptPath() throws OpenemsException {
@@ -253,6 +253,15 @@ public class BmsNetworkServiceImpl implements BmsNetworkService {
 
 	static boolean isConnectedState(String state) {
 		return state != null && state.matches("^100(?:\\s.*)?$");
+	}
+
+	static String apiMode(String nmcliMethod) {
+		if (nmcliMethod == null) return "UNKNOWN";
+		return switch (nmcliMethod.trim().toLowerCase(Locale.ROOT)) {
+		case "auto" -> "DHCP";
+		case "manual" -> "STATIC";
+		default -> "UNKNOWN";
+		};
 	}
 
 	private static String value(String output, String key) {

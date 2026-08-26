@@ -53,3 +53,30 @@ v0.0.18 - 2026-08-25
   existing Nginx `default_server` on port 80.
 - Added `upgrade.sh --kiosk` to enable the retained Sway/Chromium/tty1 kiosk in
   a future upgrade, and `upgrade.sh --server-only` to disable it again.
+
+v0.0.19 - 2026-08-25
+-------------------
+- Replaced the deployed UI with `maxicom-frontend` using its BMS device profile.
+- Added authenticated BMS Ethernet and 4G/LTE configuration on the Network page.
+- Integrated the supplied `io.openems.edge.modem.4g` bundle; Quectel EC200 uses
+  AT commands and ECM directly without requiring the optional PPP SDK script.
+- Provisioned `modem4g0`, the restricted optional PPP update helper, serial-port
+  permissions, and the dynamic TA/TC/calculator ConfigAdmin directories.
+- Retained server-only startup by default; Chromium and Sway are not started.
+
+v0.0.20 - 2026-08-26
+-------------------
+- Removed RTS backend connection UI and probing from the BMS profile.
+- Kept `localhost` as the BMS backend setting while routing WebSocket and REST
+  traffic through same-origin Nginx proxies for both local and LAN browsers.
+- Removed the duplicate System Info entry from the BMS System sidebar section
+  while retaining Management System Info.
+
+v0.0.21 - 2026-08-26
+-------------------
+- Corrected BMS Ethernet mode mapping so NetworkManager automatic and manual
+  modes are displayed as Automatic and Manual in the frontend.
+- Allowed manual IPv4 configuration without a default gateway, matching the
+  optional Gateway field in the UI.
+- Prevented the BMS Serial & TCP page from probing or displaying the RTS
+  JSON-RPC service.

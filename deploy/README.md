@@ -163,10 +163,18 @@ the MaxiEMS getty override, logind drop-in, shell/Sway marker blocks, and Sway
 include; unrelated account and system configuration is retained. The old GNOME
 touch-wake feature is retired and is not part of Sway deployment.
 
+The v0.0.19 UI is built from `maxicom-frontend` and activates
+`static/config/device-config.bms.example.json` as the deployed BMS profile. Its
+Network page keeps Ethernet on the authenticated BMS network API and uses the
+platform-token modem API for the 4G/LTE tab. The bundled Quectel EC200 path
+configures APN and starts ECM with AT commands; it does not require the optional
+Quectel PPP SDK script. PPP configuration is available only when an appliance
+administrator has installed that vendor script.
+
 The Edge service runs as dedicated `openems`, uses `/usr/bin/java`, persists
 state under `/var/lib/maxiems`, and exposes BMS network changes through the
-root-owned `/usr/local/sbin/maxiems-netcfg` helper. Sudo grants only the three
-audited maintenance helpers; it grants no shell or general NetworkManager
+root-owned `/usr/local/sbin/maxiems-netcfg` helper. Sudo grants only the audited
+maintenance helpers; it grants no shell or general NetworkManager
 access. It also grants only the exact reboot command emitted by Edge,
 `/usr/bin/systemctl reboot --no-block`, rather than unrestricted `systemctl`
 access. `verify.sh` validates each emitted helper command and this reboot command
@@ -196,10 +204,15 @@ root-owned `/var/log/maxiems/deploy.log`; failures name the phase and log path.
 An Edge start failure also records the last 50 service-journal lines with
 password fields redacted.
 
-The UI resolves its WebSocket endpoint from the browser hostname. Both the
-local kiosk (`localhost`) and LAN clients therefore connect to Edge on port
-`8085`. Felix Web Console is available to the LAN on port `8080`; restrict
-these ports with the device firewall when the network is not trusted.
+The BMS UI keeps `localhost` as its appliance-local backend setting. For both
+the local kiosk and LAN clients, the browser opens the same-origin `/openems`
+WebSocket endpoint and Nginx proxies it internally to Edge at
+`127.0.0.1:8085`. This prevents `localhost` from accidentally referring to a
+technician's remote computer. Same-origin `/rest/` requests are likewise
+proxied to the appliance-local service on port `8888`. Explicit non-loopback
+backend hosts continue to connect directly on ports `8085` and `8888`. Felix
+Web Console is available to the LAN on port `8080`; restrict direct
+administration ports with the device firewall when the network is not trusted.
 
 ## Email-alert relay
 

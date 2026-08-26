@@ -25,6 +25,11 @@ grep -Fq 'write_bootstrap_config_if_missing' "$library" || fail 'missing ConfigA
 grep -Fq 'Controller.Bms.ModbusTcp' "$library" || fail 'BMS Modbus/TCP bootstrap configuration is missing'
 grep -Fq 'port=I"1502"' "$library" || fail 'BMS Modbus/TCP default port is missing'
 grep -Fq 'unitId=I"1"' "$library" || fail 'BMS Modbus/TCP default unit ID is missing'
+grep -Fq 'service.factoryPid="Modem.4G.Manager"' "$library" || fail 'modem4g0 bootstrap configuration is missing'
+grep -Fq '/etc/maxiems/config/BMS/Huasu/TA' "$library" || fail 'TA ConfigAdmin destination bootstrap is missing'
+grep -Fq '/etc/maxiems/config/BMS/Huasu/TC' "$library" || fail 'TC ConfigAdmin destination bootstrap is missing'
+grep -Fq '/etc/maxiems/config/Controller/BmsHuasuTc/BulkCreator' "$library" || fail 'calculator ConfigAdmin destination bootstrap is missing'
+grep -Fq '/usr/local/sbin/openems-update-modem-ppp' "$deploy_dir/sudoers/maxiems" || fail 'restricted optional PPP helper permission is missing'
 grep -Fq '[[ -e "$path" || -L "$path" ]]' "$library" || fail 'ConfigAdmin writer does not retain regular or symlinked records'
 grep -Fq 'os.link(temporary, path)' "$library" || fail 'ConfigAdmin writer must atomically avoid replacing a raced record'
 grep -Fq 'systemctl is-active --quiet maxiems-edge.service' "$library" || fail 'Edge active-state check is missing'
@@ -40,6 +45,11 @@ if grep -Eq '^[[:space:]]*listen.*default_server' "$deploy_dir/nginx/maxiems.con
 fi
 grep -Eq '^[[:space:]]*server_name[[:space:]]+localhost[[:space:]]+' "$deploy_dir/nginx/maxiems.conf.template" || fail 'Nginx localhost/Host matching is missing'
 grep -Fq '$hostname' "$deploy_dir/nginx/maxiems.conf.template" || fail 'Nginx appliance-hostname matching is missing'
+grep -Fq 'location = /openems' "$deploy_dir/nginx/maxiems.conf.template" || fail 'same-origin OpenEMS WebSocket proxy is missing'
+grep -Fq 'proxy_pass http://127.0.0.1:8085/;' "$deploy_dir/nginx/maxiems.conf.template" || fail 'OpenEMS WebSocket proxy must target the appliance-local Edge root path'
+grep -Fq 'proxy_set_header Upgrade $http_upgrade;' "$deploy_dir/nginx/maxiems.conf.template" || fail 'OpenEMS WebSocket upgrade forwarding is missing'
+grep -Fq 'location /rest/' "$deploy_dir/nginx/maxiems.conf.template" || fail 'same-origin BMS REST proxy is missing'
+grep -Fq 'proxy_pass http://127.0.0.1:8888;' "$deploy_dir/nginx/maxiems.conf.template" || fail 'BMS REST proxy must target the appliance-local service'
 if grep -Fq '~^.+$' "$deploy_dir/nginx/maxiems.conf.template"; then
     fail 'MaxiEMS Nginx site must not capture unrelated administrator-owned host names'
 fi

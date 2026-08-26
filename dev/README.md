@@ -38,4 +38,16 @@ The first run, or a missing `node_modules` folder, can install the frontend pack
 .\dev\stop.ps1
 ```
 
+On Linux, if an OpenEMS Edge instance was started from another terminal and is
+not tracked in `dev/.runtime/`, stop every Edge process belonging to this
+workspace with:
+
+```bash
+./dev/kill-openems.sh
+```
+
+The script only targets `java -jar ./build/openems-edge.jar` processes whose
+working directory is this repository's `maxiems/` folder. It sends `TERM`, waits
+five seconds, then force-stops only any remaining matching processes.
+
 Runtime PID files and stdout/stderr logs are stored in `dev/.runtime/`. They are local-only and can be deleted after both services stop.

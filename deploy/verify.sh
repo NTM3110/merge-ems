@@ -41,6 +41,11 @@ PY
 [[ -x /usr/local/sbin/maxiems-wifi ]] || { echo 'Missing maxiems-wifi helper.' >&2; exit 1; }
 [[ -x /usr/local/sbin/maxiems-gpio ]] || { echo 'Missing maxiems-gpio helper.' >&2; exit 1; }
 [[ -x /usr/local/sbin/maxiems-keyboard && -x /opt/maxiems/current/helpers/wvkbd-mobintl ]] || { echo 'Missing virtual keyboard assets.' >&2; exit 1; }
+[[ -x /usr/local/sbin/openems-update-modem-ppp ]] || { echo 'Missing optional PPP configuration helper.' >&2; exit 1; }
+[[ -f /etc/maxiems/config/Modem/4G/Manager/modem4g0.config ]] || { echo 'Missing modem4g0 ConfigAdmin record.' >&2; exit 1; }
+for dynamic_config_dir in /etc/maxiems/config/BMS/Huasu/TA /etc/maxiems/config/BMS/Huasu/TC /etc/maxiems/config/Controller/BmsHuasuTc/BulkCreator; do
+	[[ -d "$dynamic_config_dir" && -w "$dynamic_config_dir" ]] || { echo "Missing writable ConfigAdmin directory: $dynamic_config_dir" >&2; exit 1; }
+done
 visudo -cf /etc/sudoers.d/maxiems >/dev/null
 [[ $(stat -c '%U:%G:%a' /etc/sudoers.d/maxiems) == root:root:440 ]] || {
 	echo 'MaxiEMS sudoers file must be root:root mode 0440.' >&2
@@ -61,6 +66,7 @@ verify_sudo_command /usr/local/sbin/maxiems-wifi connect 'verification ssid' 00:
 verify_sudo_command /usr/local/sbin/maxiems-gpio status
 verify_sudo_command /usr/local/sbin/maxiems-gpio save
 verify_sudo_command /usr/local/sbin/maxiems-keyboard normal
+verify_sudo_command /usr/local/sbin/openems-update-modem-ppp
 verify_sudo_command /usr/bin/systemctl reboot --no-block
 if sudo -l -U openems -- /usr/bin/systemctl status >/dev/null 2>&1; then
 	echo 'Sudoers must not grant generic systemctl access.' >&2

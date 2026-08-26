@@ -43,7 +43,7 @@ fi
 rm -f /etc/systemd/system/getty@tty1.service.d/90-maxiems-autologin.conf /etc/systemd/logind.conf.d/90-maxiems-kiosk.conf
 systemctl disable --now maxiems-edge.service 2>/dev/null || true
 rm -f /etc/systemd/system/maxiems-edge.service /etc/sudoers.d/maxiems
-rm -f /usr/local/sbin/maxiems-netcfg /usr/local/sbin/maxiems-wifi /usr/local/sbin/maxiems-gpio /usr/local/sbin/maxiems-keyboard
+rm -f /usr/local/sbin/maxiems-netcfg /usr/local/sbin/maxiems-wifi /usr/local/sbin/maxiems-gpio /usr/local/sbin/maxiems-keyboard /usr/local/sbin/openems-update-modem-ppp
 rm -rf /var/lib/maxiems/kbd
 rm -f /var/lib/maxiems/deployment-complete
 rm -f /opt/maxiems/current
