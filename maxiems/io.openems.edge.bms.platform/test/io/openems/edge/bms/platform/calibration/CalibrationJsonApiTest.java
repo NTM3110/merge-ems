@@ -85,6 +85,7 @@ public class CalibrationJsonApiTest {
 				CalibrationJsonApi.DELETE_DRAFT,
 				CalibrationJsonApi.APPEND_EVIDENCE, CalibrationJsonApi.EXECUTE_STAGE_ACTION,
 				CalibrationJsonApi.START_PROCESS, CalibrationJsonApi.COMPLETE_PROCESS,
+				CalibrationJsonApi.CONFIRM_DISCHARGE_STOPPED,
 				CalibrationJsonApi.CONFIGURE_DEMO_TIME_SCALE, CalibrationJsonApi.REDO_STAGE,
 				CalibrationJsonApi.SAMPLES, CalibrationJsonApi.HISTORY)) {
 			var call = new Call<JsonrpcRequest, JsonrpcResponse>(new GenericJsonrpcRequest(method, new JsonObject()));
@@ -303,20 +304,11 @@ public class CalibrationJsonApiTest {
 		assertEquals(11, CalibrationJsonApi.startProcessCommand(process).expectedEventVersion());
 		process.addProperty("reason", "operator attempted bypass");
 		assertEquals("operator attempted bypass", CalibrationJsonApi.completeProcessCommand(process).reason());
-
-		var sampling = new JsonObject();
-		sampling.addProperty("calibrationEventId", 42);
-		sampling.addProperty("calibrationStageId", 7);
-		sampling.addProperty("expectedEventVersion", 12);
-		sampling.addProperty("dischargeSamplingIntervalMinutes", 10);
-		var samplingCommand = CalibrationJsonApi.configureDischargeSamplingCommand(sampling);
-		assertEquals(42, samplingCommand.calibrationEventId());
-		assertEquals(7, samplingCommand.calibrationStageId());
-		assertEquals(12, samplingCommand.expectedEventVersion());
-		assertEquals(10, samplingCommand.dischargeSamplingIntervalMinutes());
-		sampling.addProperty("dischargeSamplingIntervalMinutes", 0);
-		assertThrows(IllegalArgumentException.class,
-				() -> CalibrationJsonApi.configureDischargeSamplingCommand(sampling));
+		var confirmStopped = CalibrationJsonApi.confirmDischargeStoppedCommand(process);
+		assertEquals(42, confirmStopped.calibrationEventId());
+		assertEquals(7, confirmStopped.calibrationStageId());
+		assertEquals(17, confirmStopped.calibrationProcessId());
+		assertEquals(11, confirmStopped.expectedEventVersion());
 
 		var safetyFloor = new JsonObject();
 		safetyFloor.addProperty("calibrationEventId", 42);
@@ -396,6 +388,10 @@ public class CalibrationJsonApiTest {
 		runtime.add("blockers", new JsonArray());
 		var dischargeRuntime = new JsonObject();
 		dischargeRuntime.addProperty("rawUsedAh", 18.75);
+		dischargeRuntime.addProperty("crossedCellCount", 109);
+		dischargeRuntime.addProperty("configuredCellCount", 110);
+		dischargeRuntime.addProperty("stringSafeUsableCapacityAh", 176.5);
+		dischargeRuntime.addProperty("allCellsEndpointAh", 181.25);
 		var legacy = processConfiguration.deepCopy();
 		legacy.addProperty("snapshotSequence", 412);
 		var process = new Process(17, 42, 7, 0, "CONTROLLED_DISCHARGE", 2, ProcessState.ACTIVE,
@@ -411,6 +407,11 @@ public class CalibrationJsonApiTest {
 		assertEquals(1.75, json.getAsJsonObject("configuration").get("safetyFloorVoltagePerCell").getAsDouble(), 0.0);
 		assertEquals(412, json.getAsJsonObject("runtime").get("snapshotSequence").getAsLong());
 		assertEquals(18.75, json.getAsJsonObject("dischargeRuntime").get("rawUsedAh").getAsDouble(), 0.0);
+		assertEquals(109, json.getAsJsonObject("dischargeRuntime").get("crossedCellCount").getAsInt());
+		assertEquals(110, json.getAsJsonObject("dischargeRuntime").get("configuredCellCount").getAsInt());
+		assertEquals(176.5,
+				json.getAsJsonObject("dischargeRuntime").get("stringSafeUsableCapacityAh").getAsDouble(), 0.0);
+		assertEquals(181.25, json.getAsJsonObject("dischargeRuntime").get("allCellsEndpointAh").getAsDouble(), 0.0);
 		assertEquals(412, json.getAsJsonObject("properties").get("snapshotSequence").getAsLong());
 	}
 

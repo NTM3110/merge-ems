@@ -13,6 +13,7 @@ import io.openems.edge.bms.core.calculation.BmsStringSnapshot;
 import io.openems.edge.bms.platform.calibration.CalibrationStageEvaluation.Recommendation;
 import io.openems.edge.bms.platform.calibration.DischargeStageMonitor.CapacityResultMethod;
 import io.openems.edge.bms.platform.calibration.DischargeStageMonitor.EndpointType;
+import io.openems.edge.bms.platform.calibration.DischargeStageMonitor.SafetyState;
 import io.openems.edge.bms.platform.discharge.DischargeCurrentDirection;
 
 public class DischargeStageMonitorTest {
@@ -70,6 +71,7 @@ public class DischargeStageMonitorTest {
 				CalibrationTestFixtures.measurement(configuration, 12, firstTime + 40_000, 10.0, 25.0, 2.0, 2.0),
 				second.checkpoint(), firstTime + 40_000);
 		assertTrue(missingCell.blockers().contains(CalibrationBlocker.CELL_DATA_INCOMPLETE));
+		assertEquals(second.checkpoint().perCellState(), missingCell.checkpoint().perCellState());
 	}
 
 
@@ -88,6 +90,33 @@ public class DischargeStageMonitorTest {
 				first.checkpoint(), CalibrationTestFixtures.BASE_TIME + 10_000);
 		assertTrue(evaluation.blockers().isEmpty());
 		assertEquals(0.0, evaluation.checkpoint().rawUsedAh(), 0.0);
+	}
+
+	@Test
+	public void newGenerationResetsMutableAnchorsButPreservesKnownCutoffEndpoints() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var monitor = new DischargeStageMonitor();
+		var anchor = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME, 10.0, 25.0,
+						2.0, 2.0, 2.0),
+				null, CalibrationTestFixtures.BASE_TIME);
+		var cutoff = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 2, CalibrationTestFixtures.BASE_TIME + 10_000, 10.0,
+						25.0, 1.79, 1.90, 1.90),
+				anchor.checkpoint(), CalibrationTestFixtures.BASE_TIME + 10_000);
+
+		var restartedMeasurement = CalibrationTestFixtures.measurement(configuration, UUID.randomUUID(), 1,
+				CalibrationTestFixtures.BASE_TIME + 20_000, 10.0, 25.0, BmsStringSnapshot.CurrentQuality.FRESH, null,
+				2.10, 2.20, 2.30);
+		var restarted = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE, restartedMeasurement,
+				cutoff.checkpoint(), CalibrationTestFixtures.BASE_TIME + 20_000);
+
+		assertTrue(restarted.blockers().isEmpty());
+		assertTrue(Boolean.TRUE.equals(restarted.checkpoint().perCellState().get(1).cutoffReached()));
+		assertEquals(1.79, restarted.checkpoint().perCellState().get(1).cutoffVoltageV(), 0.000001);
+		assertEquals(2.20, restarted.checkpoint().perCellState().get(2).lastVoltageV(), 0.000001);
+		assertEquals(2.30, restarted.checkpoint().perCellState().get(3).lastVoltageV(), 0.000001);
+		assertTrue(restarted.checkpoint().newCutoffEndpoints().isEmpty());
 	}
 
 	@Test
@@ -110,23 +139,33 @@ public class DischargeStageMonitorTest {
 	}
 
 	@Test
-	public void cutoffUsesLowestVoltageThenCellIdAndFreezesEndpoint() {
+	public void cutoffUsesFirstMeasuredSnapshotPerCellAndCompletesAfterAllCells() {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var monitor = new DischargeStageMonitor();
 		var first = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
 				CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME, 10.0, 20.0, 2.0,
 						2.0, 2.0),
 				null, CalibrationTestFixtures.BASE_TIME);
-		var cutoff = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+		var firstCutoff = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
 				CalibrationTestFixtures.measurement(configuration, 2, CalibrationTestFixtures.BASE_TIME + 10_000, 10.0,
-						30.0, 1.84, 1.83, 1.83),
+						30.0, 1.79, 1.90, 1.90),
 				first.checkpoint(), CalibrationTestFixtures.BASE_TIME + 10_000);
+		assertEquals(Recommendation.CONTINUE, firstCutoff.recommendation());
+		assertEquals(1, firstCutoff.checkpoint().newCutoffEndpoints().size());
+		var cellOne = firstCutoff.checkpoint().perCellState().get(1);
+		assertEquals(1.79, cellOne.cutoffVoltageV(), 0.000001);
+		assertEquals(firstCutoff.checkpoint().rawUsedAh(), cellOne.cellUsableCapacityAh(), 0.000001);
+
+		var cutoff = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 3, CalibrationTestFixtures.BASE_TIME + 20_000, 10.0,
+						30.0, 1.76, 1.78, 1.77),
+				firstCutoff.checkpoint(), CalibrationTestFixtures.BASE_TIME + 20_000);
 		assertEquals(Recommendation.READY_TO_COMPLETE, cutoff.recommendation());
+		assertEquals(2, cutoff.checkpoint().newCutoffEndpoints().size());
 		assertEquals(EndpointType.CUTOFF, cutoff.checkpoint().endpoint().type());
-		assertEquals(Integer.valueOf(2), cutoff.checkpoint().endpoint().cellId());
 		assertEquals(CapacityResultMethod.FULL_CUTOFF, cutoff.checkpoint().endpoint().resultMethod());
-		assertEquals(25.0, cutoff.checkpoint().endpoint().representativeTemperatureC(), 0.000001);
-		assertEquals(1.0, cutoff.checkpoint().endpoint().kcFactor(), 0.000001);
+		assertEquals(26.666666, cutoff.checkpoint().endpoint().representativeTemperatureC(), 0.000001);
+		assertTrue(cutoff.checkpoint().endpoint().kcFactor() > 0);
 
 		var postEndpoint = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
 				CalibrationTestFixtures.measurement(configuration, 3, CalibrationTestFixtures.BASE_TIME + 40_000, 100.0,
@@ -161,11 +200,40 @@ public class DischargeStageMonitorTest {
 		var monitor = new DischargeStageMonitor();
 		var endpoint = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
 				CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME, 10.0, 46.0,
-						1.80, 2.0, 2.0),
+						1.80, 1.79, 1.78),
 				null, CalibrationTestFixtures.BASE_TIME);
 		assertEquals(Recommendation.BLOCKED, endpoint.recommendation());
 		assertTrue(endpoint.blockers().contains(CalibrationBlocker.KC_TEMPERATURE_OUT_OF_RANGE));
 		assertNull(endpoint.checkpoint().endpoint().correctedAh());
 		assertFalse(endpoint.checkpoint().endpoint().resultMethod() == CapacityResultMethod.PARTIAL_DOD_COMPARISON);
+	}
+
+	@Test
+	public void safetyFloorLatchesOnceFreezesAhAndAcceptsNearZeroConfirmationMeasurement() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var monitor = new DischargeStageMonitor();
+		var anchor = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME, 10.0, 25.0,
+						2.0, 2.0, 2.0), null, CalibrationTestFixtures.BASE_TIME);
+		var latched = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 2, CalibrationTestFixtures.BASE_TIME + 10_000,
+						10.0, 25.0, configuration.safetyFloorVoltagePerCell() - 0.01, 2.0, 2.0),
+				anchor.checkpoint(), CalibrationTestFixtures.BASE_TIME + 10_000);
+
+		assertEquals(SafetyState.LATCHED, latched.checkpoint().safetyState());
+		assertEquals(latched.checkpoint().rawUsedAh(), latched.checkpoint().frozenUsedAh(), 0.0);
+		assertEquals(1, latched.checkpoint().newSafetyTriggers().size());
+		assertTrue(latched.persistenceReasons().contains(CalibrationStageEvaluation.PersistenceReason.SAFETY_FLOOR));
+		assertEquals(Recommendation.CONTINUE, latched.recommendation());
+
+		var stopped = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 3, CalibrationTestFixtures.BASE_TIME + 20_000,
+						0.0, 25.0, configuration.safetyFloorVoltagePerCell() - 0.02, 2.0, 2.0),
+				latched.checkpoint(), CalibrationTestFixtures.BASE_TIME + 20_000);
+		assertTrue(stopped.blockers().isEmpty());
+		assertEquals(latched.checkpoint().rawUsedAh(), stopped.checkpoint().rawUsedAh(), 0.0);
+		assertEquals(latched.checkpoint().frozenUsedAh(), stopped.checkpoint().frozenUsedAh());
+		assertTrue(stopped.checkpoint().newSafetyTriggers().isEmpty());
+		assertFalse(stopped.persistenceReasons().contains(CalibrationStageEvaluation.PersistenceReason.SAFETY_FLOOR));
 	}
 }

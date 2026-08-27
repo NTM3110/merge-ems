@@ -26,6 +26,12 @@ final class CalibrationActionPolicy {
 			return List.of(action(ActionCode.ABORT_EVENT, "Abort calibration event", ActionIntent.DANGER, true, null,
 					true, true, List.of("ABORT_IS_FINAL")));
 		}
+		if (stage.state() == StageState.BLOCKED && "SAFETY_FLOOR_REACHED".equals(stage.blockerCode())) {
+			// Redo is a dedicated versioned command. Once the physical stop has been
+			// confirmed, no generic stage mutation may bypass the safety outcome.
+			return List.of(action(ActionCode.ABORT_EVENT, "Abort calibration event", ActionIntent.DANGER, true, null,
+					true, true, List.of("ABORT_IS_FINAL")));
+		}
 		if (stage.state() == StageState.REVALIDATION_REQUIRED
 				|| detail.event().status() == EventStatus.REVALIDATION_REQUIRED) {
 			return List.of(action(ActionCode.REVALIDATE_STAGE, "Revalidate physical stage", ActionIntent.WARNING,

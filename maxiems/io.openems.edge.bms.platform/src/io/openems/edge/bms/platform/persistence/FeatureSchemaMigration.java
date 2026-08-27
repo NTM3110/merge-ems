@@ -386,7 +386,7 @@ final class FeatureSchemaMigration {
 				snapshot_generation UUID NOT NULL,
 				snapshot_sequence BIGINT NOT NULL CHECK (snapshot_sequence >= 0), measurement_time TIMESTAMPTZ NOT NULL,
 				persistence_reason VARCHAR(48) NOT NULL CONSTRAINT calibration_sample_reason_check CHECK (persistence_reason IN
-					('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF')),
+					('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF','SAFETY_FLOOR')),
 				quality VARCHAR(32) NOT NULL CONSTRAINT calibration_sample_quality_check CHECK (quality IN
 					('VALID','INVALID','STALE','PARTIAL','CONFIGURATION_MISMATCH','CURRENT_UNAVAILABLE','CELL_DATA_INCOMPLETE','LEGACY_UNKNOWN')),
 				blocker_reason VARCHAR(64), raw_current_a NUMERIC, domain_current_a NUMERIC,
@@ -411,7 +411,7 @@ final class FeatureSchemaMigration {
 		execute(statement, "ALTER TABLE bms.calibration_sample DROP CONSTRAINT IF EXISTS calibration_sample_reason_check");
 		execute(statement, "ALTER TABLE bms.calibration_sample ADD CONSTRAINT calibration_sample_reason_check CHECK "
 				+ "(persistence_reason IN ('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK',"
-				+ "'DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF'))");
+				+ "'DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF','SAFETY_FLOOR'))");
 		execute(statement, "ALTER TABLE bms.calibration_sample ADD COLUMN IF NOT EXISTS calibration_process_id BIGINT");
 		execute(statement,
 				"ALTER TABLE bms.calibration_sample ADD COLUMN IF NOT EXISTS process_attempt_number INTEGER CHECK (process_attempt_number IS NULL OR process_attempt_number >= 0)");
@@ -454,7 +454,7 @@ final class FeatureSchemaMigration {
 				calibration_sample_id BIGINT NOT NULL REFERENCES bms.calibration_sample(id) ON DELETE RESTRICT,
 				persistence_reason VARCHAR(48) NOT NULL CHECK (persistence_reason IN
 					('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK',
-					 'DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF')),
+					 'DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF','SAFETY_FLOOR')),
 				reason_key VARCHAR(96) NOT NULL DEFAULT '',
 				milestone_value NUMERIC,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -516,10 +516,17 @@ final class FeatureSchemaMigration {
 					CHECK (next_dod_milestone_percent BETWEEN 5 AND 105
 						AND next_dod_milestone_percent % 5 = 0),
 				per_cell_state JSONB NOT NULL DEFAULT '{}'::jsonb,
+				crossed_cell_count INTEGER NOT NULL DEFAULT 0 CHECK (crossed_cell_count >= 0),
+				configured_cell_count INTEGER CHECK (configured_cell_count IS NULL OR configured_cell_count > 0),
+				string_safe_usable_capacity_ah NUMERIC
+					CHECK (string_safe_usable_capacity_ah IS NULL OR string_safe_usable_capacity_ah >= 0),
+				all_cells_endpoint_ah NUMERIC
+					CHECK (all_cells_endpoint_ah IS NULL OR all_cells_endpoint_ah >= 0),
 				safety_state VARCHAR(32) NOT NULL DEFAULT 'CLEAR'
 					CHECK (safety_state IN ('CLEAR','LATCHED','STOP_CONFIRMED')),
 				safety_triggered_at TIMESTAMPTZ,
 				frozen_used_ah NUMERIC CHECK (frozen_used_ah IS NULL OR frozen_used_ah >= 0),
+				safety_trigger_cells JSONB NOT NULL DEFAULT '[]'::jsonb,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				PRIMARY KEY (calibration_process_id,attempt_number),
@@ -527,6 +534,39 @@ final class FeatureSchemaMigration {
 					REFERENCES bms.calibration_process_runtime(calibration_process_id,attempt_number)
 					ON DELETE RESTRICT
 			)
+			""");
+		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS crossed_cell_count INTEGER NOT NULL DEFAULT 0 CHECK (crossed_cell_count >= 0)");
+		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS configured_cell_count INTEGER CHECK (configured_cell_count IS NULL OR configured_cell_count > 0)");
+		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS string_safe_usable_capacity_ah NUMERIC CHECK (string_safe_usable_capacity_ah IS NULL OR string_safe_usable_capacity_ah >= 0)");
+		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS all_cells_endpoint_ah NUMERIC CHECK (all_cells_endpoint_ah IS NULL OR all_cells_endpoint_ah >= 0)");
+		execute(statement, "ALTER TABLE bms.calibration_discharge_runtime ADD COLUMN IF NOT EXISTS safety_trigger_cells JSONB NOT NULL DEFAULT '[]'::jsonb");
+		execute(statement, "ALTER TABLE bms.calibration_sample_reason DROP CONSTRAINT IF EXISTS calibration_sample_reason_persistence_reason_check");
+		execute(statement, "ALTER TABLE bms.calibration_sample_reason ADD CONSTRAINT calibration_sample_reason_persistence_reason_check CHECK (persistence_reason IN ('PERIODIC_SAMPLE','FINAL_SNAPSHOT','QUALITY_CHANGE','CURRENT_PEAK','DOD_MILESTONE_5_PERCENT','TARGET_DOD','CUTOFF','SAFETY_FLOOR'))");
+		execute(statement, """
+			DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint
+					WHERE conname='calibration_discharge_capacity_order'
+					AND conrelid='bms.calibration_discharge_runtime'::regclass) THEN
+					ALTER TABLE bms.calibration_discharge_runtime
+						ADD CONSTRAINT calibration_discharge_capacity_order CHECK
+							(string_safe_usable_capacity_ah IS NULL OR all_cells_endpoint_ah IS NULL
+								OR string_safe_usable_capacity_ah <= all_cells_endpoint_ah);
+				END IF;
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint
+					WHERE conname='calibration_discharge_safety_trigger_cells_array'
+					AND conrelid='bms.calibration_discharge_runtime'::regclass) THEN
+					ALTER TABLE bms.calibration_discharge_runtime
+						ADD CONSTRAINT calibration_discharge_safety_trigger_cells_array
+						CHECK (jsonb_typeof(safety_trigger_cells)='array');
+				END IF;
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint
+					WHERE conname='calibration_discharge_crossed_count'
+					AND conrelid='bms.calibration_discharge_runtime'::regclass) THEN
+					ALTER TABLE bms.calibration_discharge_runtime
+						ADD CONSTRAINT calibration_discharge_crossed_count CHECK
+							(configured_cell_count IS NULL OR crossed_cell_count <= configured_cell_count);
+				END IF;
+			END $$
 			""");
 		// Copy discharge-only state out of the old mixed runtime row only when an
 		// installation actually still has legacy columns. Dynamic SQL avoids resolving
@@ -631,7 +671,7 @@ final class FeatureSchemaMigration {
 				cutoff_voltage_v NUMERIC NOT NULL,
 				crossing_measurement_time TIMESTAMPTZ NOT NULL,
 				cell_usable_capacity_ah NUMERIC NOT NULL CHECK (cell_usable_capacity_ah >= 0),
-				interpolation_fraction NUMERIC NOT NULL CHECK (interpolation_fraction BETWEEN 0 AND 1),
+				interpolation_fraction NUMERIC CHECK (interpolation_fraction IS NULL OR interpolation_fraction BETWEEN 0 AND 1),
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				UNIQUE (calibration_process_id,process_attempt_number,cell_index),
 				FOREIGN KEY (before_sample_id,calibration_event_id,calibration_stage_id)
@@ -641,6 +681,28 @@ final class FeatureSchemaMigration {
 				FOREIGN KEY (calibration_process_id,calibration_event_id,calibration_stage_id)
 					REFERENCES bms.calibration_process(id,calibration_event_id,calibration_stage_id) ON DELETE RESTRICT
 			)
+			""");
+		execute(statement, "ALTER TABLE bms.calibration_cell_cutoff_crossing ALTER COLUMN interpolation_fraction DROP NOT NULL");
+		execute(statement, """
+			UPDATE bms.calibration_discharge_runtime runtime
+			SET crossed_cell_count=(SELECT count(*) FROM bms.calibration_cell_cutoff_crossing crossing
+					WHERE crossing.calibration_process_id=runtime.calibration_process_id
+						AND crossing.process_attempt_number=runtime.attempt_number),
+				configured_cell_count=COALESCE(
+					NULLIF(event.configuration_snapshot->>'cellCount','')::integer,
+					runtime.configured_cell_count),
+				string_safe_usable_capacity_ah=(SELECT min(cell_usable_capacity_ah)
+					FROM bms.calibration_cell_cutoff_crossing crossing
+					WHERE crossing.calibration_process_id=runtime.calibration_process_id
+						AND crossing.process_attempt_number=runtime.attempt_number),
+				all_cells_endpoint_ah=(SELECT max(cell_usable_capacity_ah)
+					FROM bms.calibration_cell_cutoff_crossing crossing
+					WHERE crossing.calibration_process_id=runtime.calibration_process_id
+						AND crossing.process_attempt_number=runtime.attempt_number),
+				updated_at=now()
+			FROM bms.calibration_process process
+			JOIN bms.calibration_event event ON event.id=process.calibration_event_id
+			WHERE process.id=runtime.calibration_process_id
 			""");
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_curve_version (

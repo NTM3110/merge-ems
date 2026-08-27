@@ -48,8 +48,8 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Report;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Sample;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CellSample;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfirmDischargeStoppedCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
-import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSamplingCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Process;
@@ -465,6 +465,106 @@ public class CalibrationEventStore {
 		}
 	}
 
+	/** Blocks the aggregate after the operator verifies that safety-triggered discharge current is zero. */
+	public EventDetail confirmDischargeStopped(ConfirmDischargeStoppedCommand command, AuthenticatedPrincipal actor)
+			throws SQLException {
+		try (var connection = this.database.getConnection()) {
+			return transaction(connection, c -> {
+				var detail = loadDetail(c, command.calibrationEventId(), true);
+				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+				var stage = requireCurrentStage(detail, command.calibrationStageId());
+				if (detail.event().eventType() != CalibrationEventType.INITIAL_BASELINE
+						|| stage.type() != CalibrationStageType.DISCHARGE || stage.state() != StageState.ACTIVE) {
+					throw new IllegalArgumentException("Only an active Initial Baseline discharge can confirm a safety stop");
+				}
+				var process = detail.processes().stream()
+						.filter(value -> value.id() == command.calibrationProcessId()
+								&& value.calibrationStageId() == stage.id()
+								&& "CONTROLLED_DISCHARGE".equals(value.type()))
+						.findFirst().orElseThrow(() -> new IllegalArgumentException("Controlled discharge process was not found"));
+				if (process.state() != ProcessState.ACTIVE) {
+					throw new IllegalArgumentException("Only the active controlled discharge can confirm a safety stop");
+				}
+				String safetyState;
+				Double domainCurrentA;
+				boolean currentFresh;
+				try (var query = c.prepareStatement("""
+					SELECT discharge.safety_state,runtime.last_domain_current_a,
+						runtime.last_current_measured_at IS NOT NULL
+						AND runtime.last_current_measured_at > now()-(? * interval '1 second')
+					FROM bms.calibration_discharge_runtime discharge
+					JOIN bms.calibration_process_runtime runtime
+						ON runtime.calibration_process_id=discharge.calibration_process_id
+						AND runtime.attempt_number=discharge.attempt_number
+					WHERE discharge.calibration_process_id=? AND discharge.attempt_number=?
+					FOR UPDATE OF discharge,runtime
+					""")) {
+					query.setInt(1, detail.configuration().snapshotFreshnessSeconds());
+					query.setLong(2, process.id());
+					query.setInt(3, process.attemptNumber());
+					try (var result = query.executeQuery()) {
+						if (!result.next()) throw new IllegalArgumentException("Discharge runtime was not found");
+						safetyState = result.getString(1);
+						domainCurrentA = number(result, 2);
+						currentFresh = result.getBoolean(3);
+					}
+				}
+				if (!"LATCHED".equals(safetyState)) {
+					throw new IllegalArgumentException("Discharge safety state is not LATCHED");
+				}
+				if (!currentFresh) throw new IllegalArgumentException("Latest discharge current is stale");
+				if (domainCurrentA == null || !Double.isFinite(domainCurrentA)
+						|| Math.abs(domainCurrentA) > detail.configuration().currentDeadbandA()) {
+					throw new IllegalArgumentException("Stop the discharge load and wait for near-zero current before confirming");
+				}
+				try (var update = c.prepareStatement("""
+					UPDATE bms.calibration_discharge_runtime SET safety_state='STOP_CONFIRMED',updated_at=now()
+					WHERE calibration_process_id=? AND attempt_number=? AND safety_state='LATCHED'
+					""")) {
+					update.setLong(1, process.id());
+					update.setInt(2, process.attemptNumber());
+					if (update.executeUpdate() != 1) throw new IllegalStateException("Discharge safety state changed concurrently");
+				}
+				var blockers = new JsonArray();
+				blockers.add("SAFETY_FLOOR_REACHED");
+				try (var update = c.prepareStatement("""
+					UPDATE bms.calibration_process SET state='BLOCKED',updated_at=now()
+					WHERE id=? AND attempt_number=? AND state='ACTIVE'
+					""")) {
+					update.setLong(1, process.id());
+					update.setInt(2, process.attemptNumber());
+					if (update.executeUpdate() != 1) throw new IllegalStateException("Calibration process changed concurrently");
+				}
+				try (var update = c.prepareStatement("""
+					UPDATE bms.calibration_stage SET state='BLOCKED',blocker_code='SAFETY_FLOOR_REACHED',
+						blocker_detail=?,updated_at=now() WHERE id=? AND state='ACTIVE'
+					""")) {
+					update.setObject(1, jsonb(blockers));
+					update.setLong(2, stage.id());
+					if (update.executeUpdate() != 1) throw new IllegalStateException("Calibration stage changed concurrently");
+				}
+				long version = detail.event().eventVersion() + 1;
+				try (var update = c.prepareStatement("""
+					UPDATE bms.calibration_event SET status='BLOCKED',blockers=?,event_version=?,updated_at=now()
+					WHERE id=?
+					""")) {
+					update.setObject(1, jsonb(blockers));
+					update.setLong(2, version);
+					update.setLong(3, detail.event().id());
+					update.executeUpdate();
+				}
+				appendProcessTransition(c, detail.event().id(), stage.id(), process.id(), "ACTIVE", "BLOCKED",
+						"CONFIRM_DISCHARGE_STOPPED", "SAFETY_FLOOR_REACHED", actor, version);
+				var evidence = new JsonObject();
+				evidence.addProperty("calibrationProcessId", process.id());
+				evidence.addProperty("domainCurrentA", domainCurrentA);
+				appendTransition(c, detail.event().id(), stage.id(), "ACTIVE", "BLOCKED",
+						"CONFIRM_DISCHARGE_STOPPED", "SAFETY_FLOOR_REACHED", actor, version, 0, evidence);
+				return loadDetail(c, detail.event().id(), false);
+			});
+		}
+	}
+
 	/**
 	 * Stores the Initial Baseline demo acceleration on the Prerequisites stage.
 	 * It is intentionally not part of the immutable equipment configuration: it
@@ -508,63 +608,6 @@ public class CalibrationEventStore {
 				audit.addProperty(CalibrationDemoTimeScale.STAGE_PROPERTY, command.demoTimeScaleFactor());
 				appendTransition(c, detail.event().id(), stage.id(), stage.state().name(), stage.state().name(),
 						"CONFIGURE_DEMO_TIME_SCALE", null, actor, version, 0, audit);
-				return loadDetail(c, detail.event().id(), false);
-			});
-		}
-	}
-
-	/**
-	 * Stores the discharge audit-sample cadence before the physical discharge
-	 * process starts. The setting is expressed in calibration minutes and converted
-	 * to wall-clock seconds by the worker using the event's audited demo scale.
-	 */
-	public EventDetail configureDischargeSampling(ConfigureDischargeSamplingCommand command,
-			AuthenticatedPrincipal actor) throws SQLException {
-		int minutes = CalibrationDischargeSampling.requireValidMinutes(command.dischargeSamplingIntervalMinutes());
-		try (var connection = this.database.getConnection()) {
-			return transaction(connection, c -> {
-				var detail = loadDetail(c, command.calibrationEventId(), true);
-				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
-				var stage = requireCurrentStage(detail, command.calibrationStageId());
-				if (detail.event().eventType() != CalibrationEventType.INITIAL_BASELINE
-						|| detail.event().closedAt() != null || stage.type() != CalibrationStageType.WAITING_FOR_LOAD
-						|| stage.state() != StageState.ACTIVE) {
-					throw new IllegalArgumentException(
-							"Discharge sampling may be configured only on active Waiting for Load");
-				}
-				var discharge = detail.processes().stream()
-						.filter(value -> "CONTROLLED_DISCHARGE".equals(value.type()))
-						.findFirst().orElseThrow(() -> new IllegalArgumentException("Controlled discharge process was not found"));
-				if (discharge.state() != ProcessState.NOT_STARTED) {
-					throw new IllegalArgumentException("Discharge sampling is immutable after controlled discharge starts");
-				}
-				try (var update = c.prepareStatement("""
-					UPDATE bms.calibration_process SET properties=jsonb_set(properties,?::text[],to_jsonb(?::integer),true),
-						updated_at=now() WHERE id=? AND state='NOT_STARTED'
-					""")) {
-					update.setString(1, "{" + CalibrationDischargeSampling.CALIBRATION_MINUTES_PROPERTY + "}");
-					update.setInt(2, minutes);
-					update.setLong(3, discharge.id());
-					if (update.executeUpdate() != 1) throw new IllegalStateException("Calibration process was changed concurrently");
-				}
-				long version = detail.event().eventVersion() + 1;
-				try (var update = c.prepareStatement(
-						"UPDATE bms.calibration_event SET event_version=?,updated_at=now() WHERE id=?")) {
-					update.setLong(1, version);
-					update.setLong(2, detail.event().id());
-					update.executeUpdate();
-				}
-				var audit = new JsonObject();
-				audit.addProperty(CalibrationDischargeSampling.CALIBRATION_MINUTES_PROPERTY, minutes);
-				audit.addProperty("effectiveWallClockSeconds", CalibrationDischargeSampling.wallClockSeconds(minutes,
-						detail.stages().stream().filter(value -> value.type() == CalibrationStageType.PREREQUISITES)
-								.map(Stage::properties).filter(JsonElement::isJsonObject)
-								.map(JsonElement::getAsJsonObject)
-								.map(value -> value.has(CalibrationDemoTimeScale.STAGE_PROPERTY)
-										? value.get(CalibrationDemoTimeScale.STAGE_PROPERTY).getAsInt() : 1)
-								.findFirst().orElse(1)));
-				appendTransition(c, detail.event().id(), stage.id(), stage.state().name(), stage.state().name(),
-						"CONFIGURE_DISCHARGE_SAMPLING", null, actor, version, 0, audit);
 				return loadDetail(c, detail.event().id(), false);
 			});
 		}
@@ -780,8 +823,8 @@ public class CalibrationEventStore {
 			properties.addProperty("floatTargetVoltageV", configuration.floatVoltagePerCell() * configuration.cellCount());
 		}
 		if ("CONTROLLED_DISCHARGE".equals(processType)) {
-			properties.addProperty(CalibrationDischargeSampling.CALIBRATION_MINUTES_PROPERTY,
-					CalibrationDischargeSampling.DEFAULT_CALIBRATION_MINUTES);
+			properties.addProperty(CalibrationDischargeSampling.WALL_CLOCK_SECONDS_PROPERTY,
+					CalibrationDischargeSampling.PERIODIC_WALL_CLOCK_SECONDS);
 			properties.addProperty("safetyFloorVoltagePerCell", configuration.safetyFloorVoltagePerCell());
 		}
 		return properties;
@@ -1314,8 +1357,16 @@ public class CalibrationEventStore {
 						.orElseThrow(() -> new CalibrationConflictException("Current calibration stage is unavailable"));
 				var target = detail.stages().stream().filter(stage -> stage.id() == command.calibrationStageId()).findFirst()
 						.orElseThrow(() -> new IllegalArgumentException("Unknown calibration stage"));
-				if (target.state() != StageState.COMPLETED || target.order() >= current.order()) {
-					throw new IllegalArgumentException("Only an earlier completed stage can be redone");
+				boolean safetyStoppedCurrent = target.id() == current.id() && target.type() == CalibrationStageType.DISCHARGE
+						&& target.state() == StageState.BLOCKED && detail.processes().stream()
+								.anyMatch(process -> process.calibrationStageId() == target.id()
+										&& "CONTROLLED_DISCHARGE".equals(process.type())
+										&& process.dischargeRuntime() != null
+										&& "STOP_CONFIRMED".equals(process.dischargeRuntime().getAsJsonObject()
+												.get("safetyState").getAsString()));
+				if (!safetyStoppedCurrent
+						&& (target.state() != StageState.COMPLETED || target.order() >= current.order())) {
+					throw new IllegalArgumentException("Only an earlier completed stage or safety-stopped current discharge can be redone");
 				}
 				int attempt = integer(target.properties(), "attemptNumber", 0) + 1;
 				// The schema normally makes terminal stages immutable. Authorize only this
@@ -1396,7 +1447,8 @@ public class CalibrationEventStore {
 					WHERE prerequisite.calibration_event_id=e.id AND prerequisite.stage_type='PREREQUISITES'),1),
 				st.stage_type,st.state,st.properties,
 				pm.event_id,pm.float_current_a,pm.measurement_time,cp.id,cp.attempt_number,cp.state,cp.sampling_policy,cp.properties
-				,rt.checkpoint_data
+				,rt.checkpoint_data,dr.per_cell_state,cutoff.per_cell_state,
+				dr.safety_state,dr.frozen_used_ah,dr.safety_trigger_cells
 			FROM bms.calibration_event e JOIN bms.calibration_stage st ON st.id=e.current_stage_id
 			LEFT JOIN bms.calibration_process cp ON cp.calibration_stage_id=st.id AND cp.state IN ('ACTIVE','BLOCKED')
 			JOIN bms.bms_string s ON s.id=e.string_id
@@ -1412,8 +1464,22 @@ public class CalibrationEventStore {
 			) pm ON true
 			LEFT JOIN bms.calibration_process_runtime rt
 				ON rt.calibration_process_id=cp.id AND rt.attempt_number=cp.attempt_number
+			LEFT JOIN bms.calibration_discharge_runtime dr
+				ON dr.calibration_process_id=cp.id AND dr.attempt_number=cp.attempt_number
+			LEFT JOIN LATERAL (
+				SELECT jsonb_object_agg(crossing.cell_index::text,jsonb_build_object(
+					'lastVoltageV',crossing.cutoff_voltage_v,
+					'lastRawUsedAh',crossing.cell_usable_capacity_ah,
+					'cutoffReached',true,
+					'cutoffVoltageV',crossing.cutoff_voltage_v,
+					'cellUsableCapacityAh',crossing.cell_usable_capacity_ah)) AS per_cell_state
+				FROM bms.calibration_cell_cutoff_crossing crossing
+				WHERE crossing.calibration_process_id=cp.id
+					AND crossing.process_attempt_number=cp.attempt_number
+			) cutoff ON true
 			WHERE e.status IN ('ACTIVE','BLOCKED') AND st.state IN ('ACTIVE','BLOCKED')
 				AND (e.event_type NOT IN ('INITIAL_BASELINE','SIX_MONTH_INSPECTION') OR cp.id IS NOT NULL)
+				AND (dr.safety_state IS NULL OR dr.safety_state<>'STOP_CONFIRMED')
 			"""); var result = query.executeQuery()) {
 			while (result.next()) {
 				long eventId = result.getLong(1);
@@ -1425,10 +1491,28 @@ public class CalibrationEventStore {
 						timestampMillis(result.getTimestamp(12)), result.getObject(13, Long.class),
 						result.getObject(14, Integer.class),
 						result.getString(15) == null ? null : ProcessState.valueOf(result.getString(15)), result.getString(16),
-						parse(result.getString(17)), parse(result.getString(18))));
+						parse(result.getString(17)), dischargeCheckpoint(parse(result.getString(18)), result.getString(19),
+								result.getString(20), result.getString(21), number(result, 22), result.getString(23))));
 			}
 		}
 		return List.copyOf(events);
+	}
+
+	private static JsonElement dischargeCheckpoint(JsonElement checkpoint, String perCellState, String cutoffState,
+			String safetyState, Double frozenUsedAh, String safetyTriggerCells) {
+		if (checkpoint == null || !checkpoint.isJsonObject()) return checkpoint;
+		var result = checkpoint.getAsJsonObject().deepCopy();
+		var merged = perCellState == null || !parse(perCellState).isJsonObject()
+				? new JsonObject() : parse(perCellState).getAsJsonObject().deepCopy();
+		var cutoffs = cutoffState == null ? null : parse(cutoffState);
+		if (cutoffs != null && cutoffs.isJsonObject()) {
+			for (var entry : cutoffs.getAsJsonObject().entrySet()) merged.add(entry.getKey(), entry.getValue().deepCopy());
+		}
+		result.add("perCellState", merged);
+		if (safetyState != null) result.addProperty("safetyState", safetyState);
+		if (frozenUsedAh != null) result.addProperty("frozenUsedAh", frozenUsedAh);
+		result.add("safetyTriggers", safetyTriggerCells == null ? new JsonArray() : parse(safetyTriggerCells));
+		return result;
 	}
 
 	/**
@@ -1548,9 +1632,7 @@ public class CalibrationEventStore {
 				var samplingPolicy = expected.samplingPolicy() == null ? CalibrationProcessDefinition.SamplingPolicy.PERIODIC
 						: CalibrationProcessDefinition.SamplingPolicy.valueOf(expected.samplingPolicy());
 				int persistenceIntervalSeconds = expected.stageType() == CalibrationStageType.DISCHARGE
-						? CalibrationDischargeSampling.wallClockSeconds(
-								CalibrationDischargeSampling.calibrationMinutes(expected.processProperties()),
-								expected.demoTimeScaleFactor())
+						? CalibrationDischargeSampling.wallClockSeconds()
 						: expected.configuration().sampleIntervalSeconds();
 				String qualitySignature = qualitySignature(write);
 				boolean qualityChanged = runtimeExists
@@ -1560,11 +1642,24 @@ public class CalibrationEventStore {
 						write.evaluatedAtMillis(), lastPersistedAt, qualityChanged, samplingPolicy,
 						persistenceIntervalSeconds);
 				boolean persistSample = !persistenceReasons.isEmpty();
+				boolean historyChanged = false;
+				Long sampleId = null;
 				if (persistSample) {
-					long sampleId = insertSample(c, expected, write, persistenceReasons);
-					if (sampleId < 0) return false;
-					insertSampleReasons(c, sampleId, persistenceReasons, write.evaluation().milestones());
-					insertCells(c, sampleId, write.measurement());
+					long insertedSampleId = insertSample(c, expected, write, persistenceReasons);
+					if (insertedSampleId < 0) {
+						sampleId = sampleId(c, expected.eventId(), write.measurement().snapshotGeneration(),
+								write.measurement().snapshotSequence());
+					} else {
+						sampleId = insertedSampleId;
+						insertSampleReasons(c, sampleId, persistenceReasons, write.evaluation().milestones());
+						insertCells(c, sampleId, write.measurement());
+						historyChanged = true;
+					}
+				}
+				if (write.evaluation().checkpoint() instanceof DischargeStageMonitor.Checkpoint discharge
+						&& !discharge.newCutoffEndpoints().isEmpty()) {
+					if (sampleId == null) throw new IllegalStateException("Cutoff endpoint requires a persisted sample");
+					historyChanged |= insertCutoffEndpoints(c, expected, write, sampleId, discharge.newCutoffEndpoints());
 				}
 				upsertProcessRuntime(c, expected, write, qualitySignature, lastPersistedAt,
 						persistenceReasons.contains(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE));
@@ -1574,6 +1669,13 @@ public class CalibrationEventStore {
 						&& write.evaluation().recommendation() == CalibrationStageEvaluation.Recommendation.READY_TO_COMPLETE;
 				if (expected.processId() != null) {
 					updateProcessEvaluation(c, expected, write, state);
+					if (isInitialBaselineControlledDischarge(expected)) {
+						var capacity = refreshDischargeCapacitySummary(c, expected);
+						if (state == StageState.ACTIVE && !isDischargeSafetyLatched(c, expected)
+								&& capacity.crossedCellCount() == capacity.configuredCellCount()) {
+							historyChanged |= completeAllCellsControlledDischarge(c, expected);
+						}
+					}
 					if (automaticCompletion && samplingPolicy == CalibrationProcessDefinition.SamplingPolicy.FINAL_SNAPSHOT
 							&& allowsAutomaticFinalSnapshotCompletion(expected)) {
 						try (var complete = c.prepareStatement("""
@@ -1587,7 +1689,7 @@ public class CalibrationEventStore {
 					}
 				}
 				boolean blockerStateChanged = (state == StageState.BLOCKED) != stageWasBlocked;
-				if (!persistSample && !blockerStateChanged) return false;
+				if (!historyChanged && !blockerStateChanged) return false;
 				try (var update = c.prepareStatement("""
 					UPDATE bms.calibration_stage SET properties=properties || ?,state=?,blocker_code=?,blocker_detail=?,updated_at=now()
 					WHERE id=? AND state IN ('ACTIVE','BLOCKED')
@@ -1613,6 +1715,89 @@ public class CalibrationEventStore {
 				return true;
 			});
 		}
+	}
+
+	private static boolean isInitialBaselineControlledDischarge(WorkerEvent event) {
+		return event.processId() != null && event.processAttemptNumber() != null
+				&& event.configuration().eventType() == CalibrationEventType.INITIAL_BASELINE
+				&& event.stageType() == CalibrationStageType.DISCHARGE;
+	}
+
+	private static boolean isDischargeSafetyLatched(Connection connection, WorkerEvent event) throws SQLException {
+		try (var query = connection.prepareStatement("""
+			SELECT safety_state FROM bms.calibration_discharge_runtime
+			WHERE calibration_process_id=? AND attempt_number=?
+			""")) {
+			query.setLong(1, event.processId());
+			query.setInt(2, event.processAttemptNumber());
+			try (var result = query.executeQuery()) {
+				return result.next() && !"CLEAR".equals(result.getString(1));
+			}
+		}
+	}
+
+	/**
+	 * Rebuilds the capacity projection from immutable cutoff rows. The projection is
+	 * never trusted as the completion source; it is refreshed from the authoritative
+	 * aggregate in the same worker transaction.
+	 */
+	private static DischargeCapacitySummary refreshDischargeCapacitySummary(Connection connection,
+			WorkerEvent event) throws SQLException {
+		int crossedCellCount;
+		Double stringSafeUsableCapacityAh;
+		Double allCellsEndpointAh;
+		try (var query = connection.prepareStatement("""
+			SELECT count(*),min(cell_usable_capacity_ah),max(cell_usable_capacity_ah)
+			FROM bms.calibration_cell_cutoff_crossing
+			WHERE calibration_process_id=? AND process_attempt_number=?
+			""")) {
+			query.setLong(1, event.processId());
+			query.setInt(2, event.processAttemptNumber());
+			try (var result = query.executeQuery()) {
+				if (!result.next()) throw new IllegalStateException("Discharge capacity aggregate was not returned");
+				crossedCellCount = result.getInt(1);
+				stringSafeUsableCapacityAh = number(result, 2);
+				allCellsEndpointAh = number(result, 3);
+			}
+		}
+		int configuredCellCount = event.configuration().cellCount();
+		try (var update = connection.prepareStatement("""
+			UPDATE bms.calibration_discharge_runtime
+			SET crossed_cell_count=?,configured_cell_count=?,string_safe_usable_capacity_ah=?,
+				all_cells_endpoint_ah=?,updated_at=now()
+			WHERE calibration_process_id=? AND attempt_number=?
+			""")) {
+			update.setInt(1, crossedCellCount);
+			update.setInt(2, configuredCellCount);
+			setNullableDouble(update, 3, stringSafeUsableCapacityAh);
+			setNullableDouble(update, 4, allCellsEndpointAh);
+			update.setLong(5, event.processId());
+			update.setInt(6, event.processAttemptNumber());
+			if (update.executeUpdate() != 1) {
+				throw new IllegalStateException("Discharge runtime was not available for capacity summary");
+			}
+		}
+		return new DischargeCapacitySummary(crossedCellCount, configuredCellCount,
+				stringSafeUsableCapacityAh, allCellsEndpointAh);
+	}
+
+	private static boolean completeAllCellsControlledDischarge(Connection connection, WorkerEvent event)
+			throws SQLException {
+		try (var complete = connection.prepareStatement("""
+			UPDATE bms.calibration_process SET state='COMPLETED',completed_at=now(),updated_at=now()
+			WHERE id=? AND attempt_number=? AND state='ACTIVE'
+			""")) {
+			complete.setLong(1, event.processId());
+			complete.setInt(2, event.processAttemptNumber());
+			if (complete.executeUpdate() != 1) return false;
+		}
+		appendAutomaticProcessTransition(connection, event.eventId(), event.stageId(), event.processId(),
+				"ACTIVE", "COMPLETED", "AUTO_ALL_CELLS_CUTOFF");
+		return true;
+	}
+
+	private record DischargeCapacitySummary(int crossedCellCount, int configuredCellCount,
+			Double stringSafeUsableCapacityAh, Double allCellsEndpointAh) {
 	}
 
 	/**
@@ -2141,6 +2326,48 @@ public class CalibrationEventStore {
 		}
 	}
 
+	private static Long sampleId(Connection connection, long eventId, UUID generation, long sequence)
+			throws SQLException {
+		try (var query = connection.prepareStatement("""
+			SELECT id FROM bms.calibration_sample
+			WHERE calibration_event_id=? AND snapshot_generation=? AND snapshot_sequence=?
+			""")) {
+			query.setLong(1, eventId);
+			query.setObject(2, generation);
+			query.setLong(3, sequence);
+			try (var result = query.executeQuery()) {
+				return result.next() ? result.getLong(1) : null;
+			}
+		}
+	}
+
+	private static boolean insertCutoffEndpoints(Connection connection, WorkerEvent expected, SampleWrite write,
+			long sampleId, List<DischargeStageMonitor.CutoffEndpoint> endpoints) throws SQLException {
+		boolean changed = false;
+		try (var insert = connection.prepareStatement("""
+			INSERT INTO bms.calibration_cell_cutoff_crossing
+				(calibration_event_id,calibration_stage_id,calibration_process_id,process_attempt_number,
+				 cell_index,before_sample_id,after_sample_id,cutoff_voltage_v,crossing_measurement_time,
+				 cell_usable_capacity_ah,interpolation_fraction)
+			VALUES (?,?,?,?,?,NULL,?,?,?,?,NULL)
+			ON CONFLICT (calibration_process_id,process_attempt_number,cell_index) DO NOTHING
+			""")) {
+			for (var endpoint : endpoints) {
+				insert.setLong(1, expected.eventId());
+				insert.setLong(2, expected.stageId());
+				insert.setLong(3, expected.processId());
+				insert.setInt(4, expected.processAttemptNumber());
+				insert.setInt(5, endpoint.cellIndex());
+				insert.setLong(6, sampleId);
+				insert.setDouble(7, endpoint.cutoffVoltageV());
+				insert.setTimestamp(8, Timestamp.from(Instant.ofEpochMilli(write.measurement().capturedAt())));
+				insert.setDouble(9, endpoint.cellUsableCapacityAh());
+				changed |= insert.executeUpdate() == 1;
+			}
+		}
+		return changed;
+	}
+
 	private static void insertSampleReasons(Connection connection, long sampleId,
 			List<CalibrationStageEvaluation.PersistenceReason> reasons,
 			List<CalibrationStageEvaluation.Milestone> milestones) throws SQLException {
@@ -2249,7 +2476,7 @@ public class CalibrationEventStore {
 			if (periodicPersisted) periodicAt = write.evaluatedAtMillis();
 			upsert.setTimestamp(8, periodicAt == null ? null : Timestamp.from(Instant.ofEpochMilli(periodicAt)));
 			upsert.setString(9, qualitySignature);
-			upsert.setObject(10, jsonb(GSON.toJsonTree(write.evaluation().checkpoint())));
+			upsert.setObject(10, jsonb(checkpointForCommonRuntime(write.evaluation().checkpoint())));
 			upsert.setObject(11, jsonb(GSON.toJsonTree(measurement)));
 			upsert.setObject(12, jsonb(GSON.toJsonTree(write.evaluation().blockers())));
 			upsert.setString(13, write.evaluation().recommendation().name());
@@ -2262,27 +2489,59 @@ public class CalibrationEventStore {
 		}
 	}
 
+	private static JsonElement checkpointForCommonRuntime(Object checkpoint) {
+		var value = GSON.toJsonTree(checkpoint);
+		if (checkpoint instanceof DischargeStageMonitor.Checkpoint && value.isJsonObject()) {
+			value.getAsJsonObject().remove("perCellState");
+			value.getAsJsonObject().remove("newCutoffEndpoints");
+			value.getAsJsonObject().remove("safetyState");
+			value.getAsJsonObject().remove("frozenUsedAh");
+			value.getAsJsonObject().remove("safetyTriggers");
+			value.getAsJsonObject().remove("newSafetyTriggers");
+		}
+		return value;
+	}
+
 	private static void upsertDischargeRuntime(Connection connection, WorkerEvent expected,
 			DischargeStageMonitor.Checkpoint discharge) throws SQLException {
 		int nextMilestone = Math.min(105, discharge.lastDodMilestonePercent() + 5);
 		try (var upsert = connection.prepareStatement("""
 			INSERT INTO bms.calibration_discharge_runtime
 				(calibration_process_id,attempt_number,last_delta_ah,raw_used_ah,official_used_ah,
-				 next_dod_milestone_percent,updated_at)
-			VALUES (?,?,?,?,?,?,now())
+				 next_dod_milestone_percent,per_cell_state,safety_state,safety_triggered_at,
+				 frozen_used_ah,safety_trigger_cells,updated_at)
+			VALUES (?,?,?,?,?,?,?,?,CASE WHEN ?='LATCHED' THEN now() ELSE NULL END,?,?,now())
 			ON CONFLICT (calibration_process_id,attempt_number) DO UPDATE SET
 				last_delta_ah=EXCLUDED.last_delta_ah,
-				raw_used_ah=EXCLUDED.raw_used_ah,
-				official_used_ah=EXCLUDED.official_used_ah,
+				raw_used_ah=CASE WHEN bms.calibration_discharge_runtime.safety_state='CLEAR'
+					THEN EXCLUDED.raw_used_ah ELSE bms.calibration_discharge_runtime.raw_used_ah END,
+				official_used_ah=CASE WHEN bms.calibration_discharge_runtime.safety_state='CLEAR'
+					THEN EXCLUDED.official_used_ah ELSE bms.calibration_discharge_runtime.official_used_ah END,
 				next_dod_milestone_percent=EXCLUDED.next_dod_milestone_percent,
+				per_cell_state=EXCLUDED.per_cell_state,
+				safety_state=CASE WHEN bms.calibration_discharge_runtime.safety_state='CLEAR'
+					THEN EXCLUDED.safety_state ELSE bms.calibration_discharge_runtime.safety_state END,
+				safety_triggered_at=CASE WHEN bms.calibration_discharge_runtime.safety_state='CLEAR'
+					THEN EXCLUDED.safety_triggered_at ELSE bms.calibration_discharge_runtime.safety_triggered_at END,
+				frozen_used_ah=CASE WHEN bms.calibration_discharge_runtime.safety_state='CLEAR'
+					THEN EXCLUDED.frozen_used_ah ELSE bms.calibration_discharge_runtime.frozen_used_ah END,
+				safety_trigger_cells=CASE WHEN bms.calibration_discharge_runtime.safety_state='CLEAR'
+					THEN EXCLUDED.safety_trigger_cells ELSE bms.calibration_discharge_runtime.safety_trigger_cells END,
 				updated_at=now()
 			""")) {
+			var safetyState = discharge.effectiveSafetyState().name();
+			double officialUsedAh = discharge.frozenUsedAh() == null ? discharge.rawUsedAh() : discharge.frozenUsedAh();
 			upsert.setLong(1, expected.processId());
 			upsert.setInt(2, expected.processAttemptNumber());
 			setNullableDouble(upsert, 3, discharge.lastDeltaAh());
 			upsert.setDouble(4, discharge.rawUsedAh());
-			upsert.setDouble(5, discharge.rawUsedAh());
+			upsert.setDouble(5, officialUsedAh);
 			upsert.setInt(6, nextMilestone);
+			upsert.setObject(7, jsonb(GSON.toJsonTree(discharge.perCellState())));
+			upsert.setString(8, safetyState);
+			upsert.setString(9, safetyState);
+			setNullableDouble(upsert, 10, discharge.frozenUsedAh());
+			upsert.setObject(11, jsonb(GSON.toJsonTree(discharge.safetyTriggers())));
 			upsert.executeUpdate();
 		}
 	}
@@ -2385,7 +2644,10 @@ public class CalibrationEventStore {
 				runtime.latest_measurement,runtime.blockers,runtime.recommendation,runtime.created_at,runtime.updated_at,
 				discharge.calibration_process_id,discharge.last_delta_ah,discharge.raw_used_ah,
 				discharge.official_used_ah,discharge.next_dod_milestone_percent,discharge.per_cell_state,
+				discharge.crossed_cell_count,discharge.configured_cell_count,
+				discharge.string_safe_usable_capacity_ah,discharge.all_cells_endpoint_ah,
 				discharge.safety_state,discharge.safety_triggered_at,discharge.frozen_used_ah,
+				discharge.safety_trigger_cells,
 				discharge.created_at,discharge.updated_at
 			FROM bms.calibration_process process
 			LEFT JOIN bms.calibration_process_runtime runtime
@@ -2402,9 +2664,10 @@ public class CalibrationEventStore {
 				while (result.next()) {
 					var processConfiguration = parse(result.getString(9));
 					var processRuntime = processRuntime(result);
-					var dischargeRuntime = dischargeRuntime(result);
+					var processState = ProcessState.valueOf(result.getString(7));
+					var dischargeRuntime = dischargeRuntime(result, configuration, processState);
 					processes.add(new Process(result.getLong(1), result.getLong(2), result.getLong(3), result.getInt(4),
-							result.getString(5), result.getInt(6), ProcessState.valueOf(result.getString(7)), result.getString(8),
+							result.getString(5), result.getInt(6), processState, result.getString(8),
 							processConfiguration, processRuntime, dischargeRuntime,
 							processPropertiesWithRuntime(processConfiguration, processRuntime),
 							instant(result.getTimestamp(10)), instant(result.getTimestamp(11))));
@@ -2436,7 +2699,8 @@ public class CalibrationEventStore {
 		return runtime;
 	}
 
-	private static JsonElement dischargeRuntime(ResultSet result) throws SQLException {
+	private static JsonElement dischargeRuntime(ResultSet result, CalibrationEventConfiguration configuration,
+			ProcessState processState) throws SQLException {
 		if (result.getObject(26, Long.class) == null) return null;
 		var runtime = new JsonObject();
 		addNullable(runtime, "lastDeltaAh", number(result, 27));
@@ -2444,11 +2708,24 @@ public class CalibrationEventStore {
 		addNullable(runtime, "officialUsedAh", number(result, 29));
 		addNullable(runtime, "nextDodMilestonePercent", result.getObject(30, Integer.class));
 		runtime.add("perCellState", parse(result.getString(31)));
-		addNullable(runtime, "safetyState", result.getString(32));
-		addNullable(runtime, "safetyTriggeredAt", instant(result.getTimestamp(33)));
-		addNullable(runtime, "frozenUsedAh", number(result, 34));
-		addNullable(runtime, "createdAt", instant(result.getTimestamp(35)));
-		addNullable(runtime, "updatedAt", instant(result.getTimestamp(36)));
+		addNullable(runtime, "crossedCellCount", result.getObject(32, Integer.class));
+		addNullable(runtime, "configuredCellCount", result.getObject(33, Integer.class));
+		addNullable(runtime, "stringSafeUsableCapacityAh", number(result, 34));
+		addNullable(runtime, "allCellsEndpointAh", number(result, 35));
+		addNullable(runtime, "safetyState", result.getString(36));
+		addNullable(runtime, "safetyTriggeredAt", instant(result.getTimestamp(37)));
+		addNullable(runtime, "frozenUsedAh", number(result, 38));
+		runtime.add("safetyTriggerCells", parse(result.getString(39)));
+		var currentMeasuredAt = result.getTimestamp(16);
+		var current = number(result, 17);
+		boolean currentFresh = currentMeasuredAt != null
+				&& Instant.now().minusSeconds(configuration.snapshotFreshnessSeconds())
+						.isBefore(currentMeasuredAt.toInstant());
+		boolean canConfirm = processState == ProcessState.ACTIVE && "LATCHED".equals(result.getString(36))
+				&& currentFresh && current != null && Math.abs(current) <= configuration.currentDeadbandA();
+		runtime.addProperty("canConfirmDischargeStopped", canConfirm);
+		addNullable(runtime, "createdAt", instant(result.getTimestamp(40)));
+		addNullable(runtime, "updatedAt", instant(result.getTimestamp(41)));
 		return runtime;
 	}
 

@@ -15,8 +15,8 @@ import io.openems.edge.bms.platform.auth.PlatformRole;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAction;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CreateCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfirmDischargeStoppedCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
-import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSamplingCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
@@ -182,16 +182,16 @@ public class CalibrationEventService {
 		return withActions(this.store.completeProcess(command, principal));
 	}
 
+	public EventDetail confirmDischargeStopped(ConfirmDischargeStoppedCommand command,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.confirmDischargeStopped(command, principal));
+	}
+
 	public EventDetail configureDemoTimeScale(ConfigureDemoTimeScaleCommand command, AuthenticatedPrincipal principal)
 			throws SQLException {
 		requireOperator(principal);
 		return withActions(this.store.configureDemoTimeScale(command, principal));
-	}
-
-	public EventDetail configureDischargeSampling(ConfigureDischargeSamplingCommand command,
-			AuthenticatedPrincipal principal) throws SQLException {
-		requireOperator(principal);
-		return withActions(this.store.configureDischargeSampling(command, principal));
 	}
 
 	public EventDetail configureDischargeSafetyFloor(ConfigureDischargeSafetyFloorCommand command,

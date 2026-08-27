@@ -57,7 +57,7 @@ public class CalibrationMeasurementAndStageMonitorTest {
 	}
 
 	@Test
-	public void automaticPeriodicSamplesUseTenSecondCadenceButQualityChangesAreImmediate() {
+	public void automaticPeriodicSamplesUseThirtySecondCadenceButQualityChangesAreImmediate() {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var periodic = new CalibrationStageEvaluation<>(null, List.of(), List.of(),
 				List.of(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE), Recommendation.CONTINUE);
@@ -66,45 +66,43 @@ public class CalibrationMeasurementAndStageMonitorTest {
 				List.of(CalibrationStageEvaluation.PersistenceReason.QUALITY_CHANGE), Recommendation.BLOCKED);
 		long persistedAt = CalibrationTestFixtures.BASE_TIME;
 
-		assertTrue(CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 9_999,
-				persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10).isEmpty());
+		assertTrue(CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 29_999,
+				persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30).isEmpty());
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE),
-				CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 10_000,
-						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
+				CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 30_000,
+						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30));
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.QUALITY_CHANGE),
 				CalibrationSamplePersistencePolicy.reasonsToPersist(qualityChange, persistedAt + 1,
-						persistedAt, true, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
+						persistedAt, true, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30));
 		assertTrue(CalibrationSamplePersistencePolicy.reasonsToPersist(qualityChange, persistedAt + 2,
-				persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10).isEmpty());
+				persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30).isEmpty());
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.QUALITY_CHANGE),
 				CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 1,
-						persistedAt, true, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
+						persistedAt, true, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30));
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE,
 				CalibrationStageEvaluation.PersistenceReason.QUALITY_CHANGE),
-				CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 10_000,
-						persistedAt, true, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
+				CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 30_000,
+						persistedAt, true, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30));
 		assertTrue(CalibrationSamplePersistencePolicy.reasonsToPersist(periodic, persistedAt + 20_000,
-				persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.FINAL_SNAPSHOT, 10).isEmpty());
+				persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.FINAL_SNAPSHOT, 30).isEmpty());
 		var finalSnapshot = new CalibrationStageEvaluation<>(null, List.of(), List.of(),
 				List.of(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE,
 						CalibrationStageEvaluation.PersistenceReason.FINAL_SNAPSHOT), Recommendation.READY_TO_COMPLETE);
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.FINAL_SNAPSHOT),
 				CalibrationSamplePersistencePolicy.reasonsToPersist(finalSnapshot, persistedAt + 1,
-						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.FINAL_SNAPSHOT, 10));
+						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.FINAL_SNAPSHOT, 30));
 		var milestone = new CalibrationStageEvaluation<>(null, List.of(), List.of(),
 				List.of(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE,
 						CalibrationStageEvaluation.PersistenceReason.DOD_MILESTONE_5_PERCENT),
 				Recommendation.CONTINUE);
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.DOD_MILESTONE_5_PERCENT),
 				CalibrationSamplePersistencePolicy.reasonsToPersist(milestone, persistedAt + 5_000,
-						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
+						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30));
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.PERIODIC_SAMPLE,
 				CalibrationStageEvaluation.PersistenceReason.DOD_MILESTONE_5_PERCENT),
-				CalibrationSamplePersistencePolicy.reasonsToPersist(milestone, persistedAt + 10_000,
-						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 10));
-		assertEquals(600, CalibrationDischargeSampling.wallClockSeconds(10, CalibrationDemoTimeScale.REAL_TIME));
-		assertEquals(10, CalibrationDischargeSampling.wallClockSeconds(10,
-				CalibrationDemoTimeScale.DEMO_MINUTE_PER_SECOND));
+				CalibrationSamplePersistencePolicy.reasonsToPersist(milestone, persistedAt + 30_000,
+						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30));
+		assertEquals(30, CalibrationDischargeSampling.wallClockSeconds());
 	}
 
 	@Test

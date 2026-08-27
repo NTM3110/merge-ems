@@ -105,6 +105,11 @@ public final class CalibrationEventModels {
 			long expectedEventVersion, String reason) {
 	}
 
+	/** Confirms that the operator physically stopped a safety-latched discharge. */
+	public record ConfirmDischargeStoppedCommand(long calibrationEventId, long calibrationStageId,
+			long calibrationProcessId, long expectedEventVersion) {
+	}
+
 	public record CreateCommand(UUID stringId, CalibrationEventConfiguration configuration,
 			Long referenceCalibrationEventId, AuthenticatedPrincipal actor) {
 	}
@@ -131,11 +136,6 @@ public final class CalibrationEventModels {
 	/** Versioned, Prerequisites-only setting for an Initial Baseline Modbus demo. */
 	public record ConfigureDemoTimeScaleCommand(long calibrationEventId, long calibrationStageId,
 			long expectedEventVersion, int demoTimeScaleFactor) {
-	}
-
-	/** Versioned discharge sample persistence cadence expressed in calibration minutes. */
-	public record ConfigureDischargeSamplingCommand(long calibrationEventId, long calibrationStageId,
-			long expectedEventVersion, int dischargeSamplingIntervalMinutes) {
 	}
 
 	/** Versioned safety floor selected before controlled discharge starts. */

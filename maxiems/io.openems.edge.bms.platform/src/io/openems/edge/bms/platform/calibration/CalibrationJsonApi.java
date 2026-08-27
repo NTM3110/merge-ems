@@ -26,8 +26,8 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ActionCod
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAction;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CellSample;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfirmDischargeStoppedCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
-import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSamplingCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
@@ -59,8 +59,8 @@ public class CalibrationJsonApi implements JsonApi {
 	public static final String DELETE_DRAFT = "bms.calibration.deleteDraft";
 	public static final String START_PROCESS = "bms.calibration.startProcess";
 	public static final String COMPLETE_PROCESS = "bms.calibration.completeProcess";
+	public static final String CONFIRM_DISCHARGE_STOPPED = "bms.calibration.confirmDischargeStopped";
 	public static final String CONFIGURE_DEMO_TIME_SCALE = "bms.calibration.configureDemoTimeScale";
-	public static final String CONFIGURE_DISCHARGE_SAMPLING = "bms.calibration.configureDischargeSampling";
 	public static final String CONFIGURE_DISCHARGE_SAFETY_FLOOR = "bms.calibration.configureDischargeSafetyFloor";
 	public static final String CONFIGURE_FLOAT_STABLE_POLICY = "bms.calibration.configureFloatStablePolicy";
 	public static final String APPEND_EVIDENCE = "bms.calibration.appendEvidence";
@@ -130,17 +130,17 @@ public class CalibrationJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(this.service.completeProcess(
 					completeProcessCommand(params), principal)));
 		});
+		builder.handleRequest(CONFIRM_DISCHARGE_STOPPED, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(
+					this.service.confirmDischargeStopped(confirmDischargeStoppedCommand(params), principal)));
+		});
 		builder.handleRequest(CONFIGURE_DEMO_TIME_SCALE, call -> {
 			var params = call.getRequest().getParams();
 			var principal = authenticate(params);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(this.service.configureDemoTimeScale(
 					configureDemoTimeScaleCommand(params), principal)));
-		});
-		builder.handleRequest(CONFIGURE_DISCHARGE_SAMPLING, call -> {
-			var params = call.getRequest().getParams();
-			var principal = authenticate(params);
-			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
-					detail(this.service.configureDischargeSampling(configureDischargeSamplingCommand(params), principal)));
 		});
 		builder.handleRequest(CONFIGURE_DISCHARGE_SAFETY_FLOOR, call -> {
 			var params = call.getRequest().getParams();
@@ -277,16 +277,16 @@ public class CalibrationJsonApi implements JsonApi {
 				requiredLong(params, "expectedEventVersion"), optionalString(params, "reason"));
 	}
 
+	static ConfirmDischargeStoppedCommand confirmDischargeStoppedCommand(JsonObject params) {
+		return new ConfirmDischargeStoppedCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "calibrationProcessId"),
+				requiredLong(params, "expectedEventVersion"));
+	}
+
 	static ConfigureDemoTimeScaleCommand configureDemoTimeScaleCommand(JsonObject params) {
 		return new ConfigureDemoTimeScaleCommand(requiredLong(params, "calibrationEventId"),
 				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
 				requiredInt(params, "demoTimeScaleFactor"));
-	}
-
-	static ConfigureDischargeSamplingCommand configureDischargeSamplingCommand(JsonObject params) {
-		return new ConfigureDischargeSamplingCommand(requiredLong(params, "calibrationEventId"),
-				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
-				requiredPositiveInt(params, "dischargeSamplingIntervalMinutes"));
 	}
 
 	static ConfigureDischargeSafetyFloorCommand configureDischargeSafetyFloorCommand(JsonObject params) {

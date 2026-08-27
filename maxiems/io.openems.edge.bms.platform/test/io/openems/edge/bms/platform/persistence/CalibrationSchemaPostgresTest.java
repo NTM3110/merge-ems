@@ -39,6 +39,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAc
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CreateCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfirmDischargeStoppedCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ExecuteActionCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ManualEvidenceCommand;
@@ -46,6 +47,8 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.RedoStage
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.SampleWrite;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.WorkerEvent;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.StageState;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventStatus;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ProcessState;
 import io.openems.edge.bms.platform.calibration.CalibrationEventStore;
 import io.openems.edge.bms.platform.calibration.CalibrationEventService;
 import io.openems.edge.bms.platform.calibration.CalibrationEventType;
@@ -115,6 +118,10 @@ public class CalibrationSchemaPostgresTest {
 			assertFalse(hasColumn(connection, "calibration_process_runtime", "raw_used_ah"));
 			assertTrue(hasColumn(connection, "calibration_discharge_runtime", "raw_used_ah"));
 			assertTrue(hasColumn(connection, "calibration_discharge_runtime", "per_cell_state"));
+			assertTrue(hasColumn(connection, "calibration_discharge_runtime", "crossed_cell_count"));
+			assertTrue(hasColumn(connection, "calibration_discharge_runtime", "configured_cell_count"));
+			assertTrue(hasColumn(connection, "calibration_discharge_runtime", "string_safe_usable_capacity_ah"));
+			assertTrue(hasColumn(connection, "calibration_discharge_runtime", "all_cells_endpoint_ah"));
 			assertTrue(hasColumn(connection, "calibration_cell_cutoff_crossing", "cell_usable_capacity_ah"));
 			assertTrue(hasColumn(connection, "calibration_curve_version", "string_safe_usable_capacity_ah"));
 			assertTrue(hasColumn(connection, "calibration_curve_point", "normalized_actual_dod_percent"));
@@ -871,7 +878,7 @@ public class CalibrationSchemaPostgresTest {
 		assertTrue(store.persistWorkerEvaluation(worker, new SampleWrite(blockedMeasurement, blockedEvaluation,
 				"CURRENT_UNAVAILABLE", "CURRENT_STALE", blockedAt)));
 
-		var finalAt = firstAt + 10_000;
+		var finalAt = firstAt + 30_000;
 		var finalMeasurement = dischargeMeasurement(worker, generation, 4, finalAt);
 		var finalEvaluation = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
 				finalMeasurement, secondEvaluation.checkpoint(), finalAt, 60);
@@ -910,8 +917,8 @@ public class CalibrationSchemaPostgresTest {
 				assertTrue(result.getDouble(2) > 0.0);
 				assertEquals(finalAt, result.getTimestamp(3).toInstant().toEpochMilli());
 				assertEquals(2, result.getInt(4));
-				assertEquals(4.61, result.getDouble(5), 0.0);
-				assertEquals(2.30, result.getDouble(6), 0.0);
+				assertEquals(4.61, result.getDouble(5), 1e-9);
+				assertEquals(2.30, result.getDouble(6), 1e-9);
 				assertFalse(result.getBoolean(7));
 				assertEquals(3, result.getInt(8));
 				assertEquals(4, result.getInt(9));
@@ -943,6 +950,296 @@ public class CalibrationSchemaPostgresTest {
 				assertTrue(result.next());
 				assertEquals(4, result.getLong(1));
 			}
+		}
+	}
+
+	@Test
+	public void partialCutoffStaysActiveThenAuthoritativeAllCellsCompletesWithCapacitySummary() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) {
+			seed(connection, actorId, stringId);
+		}
+		var store = store();
+		var actor = operator(actorId);
+		var active = store.start(store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor))
+				.event().id(), 0, actor);
+		var dischargeStage = active.stages().stream()
+				.filter(value -> value.type() == CalibrationStageType.DISCHARGE).findFirst().orElseThrow();
+		var dischargeProcess = active.processes().stream()
+				.filter(value -> value.calibrationStageId() == dischargeStage.id()
+						&& "CONTROLLED_DISCHARGE".equals(value.type()))
+				.findFirst().orElseThrow();
+		activateStage(active.event().id(), dischargeStage.id());
+		try (var connection = this.dataSource.getConnection(); var update = connection.prepareStatement("""
+			UPDATE bms.calibration_process SET state='ACTIVE',started_at=now()
+			WHERE id=? AND state='NOT_STARTED'
+			""")) {
+			update.setLong(1, dischargeProcess.id());
+			assertEquals(1, update.executeUpdate());
+		}
+		var worker = store.activeWorkerEvents().stream()
+				.filter(value -> value.eventId() == active.event().id() && value.processId() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		var generation = UUID.randomUUID();
+		long firstAt = System.currentTimeMillis();
+		var monitor = new io.openems.edge.bms.platform.calibration.DischargeStageMonitor();
+		var anchorMeasurement = dischargeMeasurement(worker, generation, 1, firstAt, 2.30, 2.31);
+		var anchor = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				anchorMeasurement, null, firstAt, 1);
+		assertTrue(store.persistWorkerEvaluation(worker,
+				new SampleWrite(anchorMeasurement, anchor, "VALID", null, firstAt)));
+
+		long partialAt = firstAt + 2_000;
+		var partialMeasurement = dischargeMeasurement(worker, generation, 2, partialAt, 1.79, 1.90);
+		var partial = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				partialMeasurement, anchor.checkpoint(), partialAt, 1);
+		assertEquals(Recommendation.CONTINUE, partial.recommendation());
+		assertTrue(store.persistWorkerEvaluation(worker,
+				new SampleWrite(partialMeasurement, partial, "VALID", null, partialAt)));
+
+		var partialDetail = store.get(active.event().id());
+		var partialProcess = partialDetail.processes().stream().filter(value -> value.id() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		assertEquals("ACTIVE", partialProcess.state().name());
+		var partialRuntime = partialProcess.dischargeRuntime().getAsJsonObject();
+		assertEquals(1, partialRuntime.get("crossedCellCount").getAsInt());
+		assertEquals(2, partialRuntime.get("configuredCellCount").getAsInt());
+		double firstCellCapacityAh = partial.checkpoint().perCellState().get(1).cellUsableCapacityAh();
+		assertEquals(firstCellCapacityAh, partialRuntime.get("stringSafeUsableCapacityAh").getAsDouble(), 0.000001);
+		assertEquals(firstCellCapacityAh, partialRuntime.get("allCellsEndpointAh").getAsDouble(), 0.000001);
+
+		var restartedWorker = store.activeWorkerEvents().stream()
+				.filter(value -> value.eventId() == active.event().id() && value.processId() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		var restartedCheckpoint = GSON.fromJson(restartedWorker.runtimeCheckpoint(),
+				io.openems.edge.bms.platform.calibration.DischargeStageMonitor.Checkpoint.class);
+		assertTrue(Boolean.TRUE.equals(restartedCheckpoint.perCellState().get(1).cutoffReached()));
+
+		long finalAt = partialAt + 2_000;
+		var finalMeasurement = dischargeMeasurement(restartedWorker, generation, 3, finalAt, 1.76, 1.78);
+		var endpoint = monitor.evaluate(restartedWorker.configuration(), CalibrationStageType.DISCHARGE,
+				finalMeasurement, restartedCheckpoint, finalAt, 1);
+		assertEquals(Recommendation.READY_TO_COMPLETE, endpoint.recommendation());
+		var endpointWrite = new SampleWrite(finalMeasurement, endpoint, "VALID", null, finalAt);
+		assertTrue(store.persistWorkerEvaluation(restartedWorker, endpointWrite));
+		assertFalse(store.persistWorkerEvaluation(restartedWorker, endpointWrite));
+
+		var completedDetail = store.get(active.event().id());
+		var completedProcess = completedDetail.processes().stream()
+				.filter(value -> value.id() == dischargeProcess.id()).findFirst().orElseThrow();
+		assertEquals("COMPLETED", completedProcess.state().name());
+		assertEquals("ACTIVE", completedDetail.stages().stream().filter(value -> value.id() == dischargeStage.id())
+				.findFirst().orElseThrow().state().name());
+		var completedRuntime = completedProcess.dischargeRuntime().getAsJsonObject();
+		assertEquals(2, completedRuntime.get("crossedCellCount").getAsInt());
+		assertEquals(firstCellCapacityAh, completedRuntime.get("stringSafeUsableCapacityAh").getAsDouble(), 0.000001);
+		assertEquals(endpoint.checkpoint().rawUsedAh(),
+				completedRuntime.get("allCellsEndpointAh").getAsDouble(), 0.000001);
+	}
+
+	@Test
+	public void simultaneousCellCutoffsShareSampleAndReplayIsIdempotent() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) {
+			seed(connection, actorId, stringId);
+		}
+		var store = store();
+		var actor = operator(actorId);
+		var active = store.start(store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor))
+				.event().id(), 0, actor);
+		var dischargeStage = active.stages().stream()
+				.filter(value -> value.type() == CalibrationStageType.DISCHARGE).findFirst().orElseThrow();
+		var dischargeProcess = active.processes().stream()
+				.filter(value -> value.calibrationStageId() == dischargeStage.id()
+						&& "CONTROLLED_DISCHARGE".equals(value.type()))
+				.findFirst().orElseThrow();
+		activateStage(active.event().id(), dischargeStage.id());
+		try (var connection = this.dataSource.getConnection(); var update = connection.prepareStatement("""
+			UPDATE bms.calibration_process SET state='ACTIVE',started_at=now()
+			WHERE id=? AND state='NOT_STARTED'
+			""")) {
+			update.setLong(1, dischargeProcess.id());
+			assertEquals(1, update.executeUpdate());
+		}
+		var worker = store.activeWorkerEvents().stream()
+				.filter(value -> value.eventId() == active.event().id() && value.processId() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		var generation = UUID.randomUUID();
+		long firstAt = System.currentTimeMillis();
+		var monitor = new io.openems.edge.bms.platform.calibration.DischargeStageMonitor();
+		var anchorMeasurement = dischargeMeasurement(worker, generation, 1, firstAt, 2.30, 2.31);
+		var anchor = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				anchorMeasurement, null, firstAt, 1);
+		assertTrue(store.persistWorkerEvaluation(worker,
+				new SampleWrite(anchorMeasurement, anchor, "VALID", null, firstAt)));
+
+		long cutoffAt = firstAt + 2_000;
+		var cutoffMeasurement = dischargeMeasurement(worker, generation, 2, cutoffAt, 1.79, 1.77);
+		var cutoff = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				cutoffMeasurement, anchor.checkpoint(), cutoffAt, 1);
+		var cutoffWrite = new SampleWrite(cutoffMeasurement, cutoff, "VALID", null, cutoffAt);
+		assertEquals(2, cutoff.checkpoint().newCutoffEndpoints().size());
+		assertTrue(store.persistWorkerEvaluation(worker, cutoffWrite));
+		assertFalse(store.persistWorkerEvaluation(worker, cutoffWrite));
+
+		var detail = store.get(active.event().id());
+		var reloaded = detail.processes().stream().filter(value -> value.id() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		assertEquals("COMPLETED", reloaded.state().name());
+		assertEquals("ACTIVE", detail.stages().stream().filter(value -> value.id() == dischargeStage.id())
+				.findFirst().orElseThrow().state().name());
+		var dischargeRuntime = reloaded.dischargeRuntime().getAsJsonObject();
+		assertEquals(2, dischargeRuntime.get("crossedCellCount").getAsInt());
+		assertEquals(2, dischargeRuntime.get("configuredCellCount").getAsInt());
+		assertEquals(dischargeRuntime.get("stringSafeUsableCapacityAh").getAsDouble(),
+				dischargeRuntime.get("allCellsEndpointAh").getAsDouble(), 0.000001);
+		var checkpoint = dischargeRuntime.getAsJsonObject("perCellState");
+		assertEquals(2, checkpoint.size());
+		assertTrue(checkpoint.getAsJsonObject("1").get("cutoffReached").getAsBoolean());
+		assertEquals(1.79, checkpoint.getAsJsonObject("1").get("cutoffVoltageV").getAsDouble(), 0.000001);
+
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT count(*),count(DISTINCT after_sample_id),count(before_sample_id),
+				count(interpolation_fraction),min(cutoff_voltage_v),max(cutoff_voltage_v),
+				count(DISTINCT cell_usable_capacity_ah)
+			FROM bms.calibration_cell_cutoff_crossing
+			WHERE calibration_process_id=? AND process_attempt_number=0
+			""")) {
+			query.setLong(1, dischargeProcess.id());
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(2, result.getInt(1));
+				assertEquals(1, result.getInt(2));
+				assertEquals(0, result.getInt(3));
+				assertEquals(0, result.getInt(4));
+				assertEquals(1.77, result.getDouble(5), 0.000001);
+				assertEquals(1.79, result.getDouble(6), 0.000001);
+				assertEquals(1, result.getInt(7));
+			}
+		}
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT count(*) FROM bms.calibration_process_transition
+			WHERE calibration_process_id=? AND action='AUTO_ALL_CELLS_CUTOFF'
+			""")) {
+			query.setLong(1, dischargeProcess.id());
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(1, result.getInt(1));
+			}
+		}
+	}
+
+	@Test
+	public void safetyFloorWinsOverAllCellsFreezesCapacityAndConfirmsOnlyAfterFreshZeroCurrent() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) { seed(connection, actorId, stringId); }
+		var store = store();
+		var actor = operator(actorId);
+		var active = store.start(store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor))
+				.event().id(), 0, actor);
+		var dischargeStage = active.stages().stream()
+				.filter(value -> value.type() == CalibrationStageType.DISCHARGE).findFirst().orElseThrow();
+		var dischargeProcess = active.processes().stream()
+				.filter(value -> value.calibrationStageId() == dischargeStage.id()
+						&& "CONTROLLED_DISCHARGE".equals(value.type())).findFirst().orElseThrow();
+		activateStage(active.event().id(), dischargeStage.id());
+		try (var connection = this.dataSource.getConnection(); var update = connection.prepareStatement(
+				"UPDATE bms.calibration_process SET state='ACTIVE',started_at=now() WHERE id=?")) {
+			update.setLong(1, dischargeProcess.id());
+			assertEquals(1, update.executeUpdate());
+		}
+		var worker = store.activeWorkerEvents().stream()
+				.filter(value -> value.eventId() == active.event().id() && value.processId() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		var monitor = new io.openems.edge.bms.platform.calibration.DischargeStageMonitor();
+		var generation = UUID.randomUUID();
+		long anchorAt = System.currentTimeMillis();
+		var anchorMeasurement = dischargeMeasurement(worker, generation, 1, anchorAt, 10.0, 2.30, 2.31);
+		var anchor = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				anchorMeasurement, null, anchorAt, 1);
+		assertTrue(store.persistWorkerEvaluation(worker, new SampleWrite(anchorMeasurement, anchor, "VALID", null, anchorAt)));
+
+		long safetyAt = anchorAt + 2_000;
+		var safetyMeasurement = dischargeMeasurement(worker, generation, 2, safetyAt, 10.0, 1.70, 1.69);
+		var safety = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				safetyMeasurement, anchor.checkpoint(), safetyAt, 1);
+		assertEquals(Recommendation.CONTINUE, safety.recommendation());
+		assertTrue(safety.persistenceReasons().contains(PersistenceReason.SAFETY_FLOOR));
+		assertTrue(store.persistWorkerEvaluation(worker,
+				new SampleWrite(safetyMeasurement, safety, "VALID", null, safetyAt)));
+
+		var latched = store.get(active.event().id());
+		var latchedProcess = latched.processes().stream().filter(value -> value.id() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		var runtime = latchedProcess.dischargeRuntime().getAsJsonObject();
+		assertEquals(ProcessState.ACTIVE, latchedProcess.state());
+		assertEquals("LATCHED", runtime.get("safetyState").getAsString());
+		assertEquals(2, runtime.get("crossedCellCount").getAsInt());
+		assertEquals(2, runtime.getAsJsonArray("safetyTriggerCells").size());
+		assertFalse(runtime.get("canConfirmDischargeStopped").getAsBoolean());
+		double frozenAh = runtime.get("frozenUsedAh").getAsDouble();
+		assertEquals(frozenAh, runtime.get("officialUsedAh").getAsDouble(), 0.000001);
+		var restartedWorker = store.activeWorkerEvents().stream()
+				.filter(value -> value.eventId() == active.event().id() && value.processId() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		var restartedCheckpoint = GSON.fromJson(restartedWorker.runtimeCheckpoint(),
+				io.openems.edge.bms.platform.calibration.DischargeStageMonitor.Checkpoint.class);
+		assertEquals(io.openems.edge.bms.platform.calibration.DischargeStageMonitor.SafetyState.LATCHED,
+				restartedCheckpoint.safetyState());
+		assertThrows(CalibrationConflictException.class, () -> store.confirmDischargeStopped(
+				new ConfirmDischargeStoppedCommand(active.event().id(), dischargeStage.id(),
+						dischargeProcess.id(), latched.event().eventVersion() + 1), actor));
+		assertThrows(IllegalArgumentException.class, () -> store.confirmDischargeStopped(
+				new ConfirmDischargeStoppedCommand(active.event().id(), dischargeStage.id(),
+						dischargeProcess.id() + 99, latched.event().eventVersion()), actor));
+		assertThrows(IllegalArgumentException.class, () -> store.confirmDischargeStopped(
+				new ConfirmDischargeStoppedCommand(active.event().id(), dischargeStage.id(),
+						dischargeProcess.id(), latched.event().eventVersion()), actor));
+		try (var connection = this.dataSource.getConnection(); var update = connection.prepareStatement("""
+			UPDATE bms.calibration_process_runtime
+			SET last_current_measured_at=now()-interval '1 hour',last_domain_current_a=0
+			WHERE calibration_process_id=? AND attempt_number=0
+			""")) {
+			update.setLong(1, dischargeProcess.id());
+			assertEquals(1, update.executeUpdate());
+		}
+		assertThrows(IllegalArgumentException.class, () -> store.confirmDischargeStopped(
+				new ConfirmDischargeStoppedCommand(active.event().id(), dischargeStage.id(),
+						dischargeProcess.id(), latched.event().eventVersion()), actor));
+
+		long stoppedAt = safetyAt + 1_000;
+		var stoppedMeasurement = dischargeMeasurement(worker, generation, 3, stoppedAt, 0.0, 1.69, 1.68);
+		var stopped = monitor.evaluate(restartedWorker.configuration(), CalibrationStageType.DISCHARGE,
+				stoppedMeasurement, restartedCheckpoint, stoppedAt, 1);
+		store.persistWorkerEvaluation(worker, new SampleWrite(stoppedMeasurement, stopped, "VALID", null, stoppedAt));
+		var ready = store.get(active.event().id());
+		assertTrue(ready.processes().stream().filter(value -> value.id() == dischargeProcess.id()).findFirst().orElseThrow()
+				.dischargeRuntime().getAsJsonObject().get("canConfirmDischargeStopped").getAsBoolean());
+
+		var confirmed = store.confirmDischargeStopped(new ConfirmDischargeStoppedCommand(
+				active.event().id(), dischargeStage.id(), dischargeProcess.id(), ready.event().eventVersion()), actor);
+		assertEquals(EventStatus.BLOCKED, confirmed.event().status());
+		assertEquals(StageState.BLOCKED, confirmed.stages().stream().filter(value -> value.id() == dischargeStage.id())
+				.findFirst().orElseThrow().state());
+		var confirmedProcess = confirmed.processes().stream().filter(value -> value.id() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		assertEquals(ProcessState.BLOCKED, confirmedProcess.state());
+		assertEquals("STOP_CONFIRMED", confirmedProcess.dischargeRuntime().getAsJsonObject()
+				.get("safetyState").getAsString());
+		assertEquals(frozenAh, confirmedProcess.dischargeRuntime().getAsJsonObject().get("officialUsedAh").getAsDouble(),
+				0.000001);
+		assertThrows(IllegalArgumentException.class, () -> store.confirmDischargeStopped(
+				new ConfirmDischargeStoppedCommand(active.event().id(), dischargeStage.id(),
+						dischargeProcess.id(), confirmed.event().eventVersion()), actor));
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT count(*) FROM bms.calibration_process_transition
+			WHERE calibration_process_id=? AND action='CONFIRM_DISCHARGE_STOPPED'
+			""")) {
+			query.setLong(1, dischargeProcess.id());
+			try (var result = query.executeQuery()) { assertTrue(result.next()); assertEquals(1, result.getInt(1)); }
 		}
 	}
 
@@ -1716,15 +2013,27 @@ public class CalibrationSchemaPostgresTest {
 
 	private static CalibrationMeasurement dischargeMeasurement(WorkerEvent worker, UUID generation, long sequence,
 			long capturedAt) {
+		return dischargeMeasurement(worker, generation, sequence, capturedAt, 2.30, 2.31);
+	}
+
+	private static CalibrationMeasurement dischargeMeasurement(WorkerEvent worker, UUID generation, long sequence,
+			long capturedAt, double cellOneVoltage, double cellTwoVoltage) {
+		return dischargeMeasurement(worker, generation, sequence, capturedAt, 10.0, cellOneVoltage, cellTwoVoltage);
+	}
+
+	private static CalibrationMeasurement dischargeMeasurement(WorkerEvent worker, UUID generation, long sequence,
+			long capturedAt, double domainCurrentMagnitude, double cellOneVoltage, double cellTwoVoltage) {
 		var configuration = worker.configuration();
-		double rawCurrent = configuration.currentDirection() == DischargeCurrentDirection.NEGATIVE ? -10.0 : 10.0;
+		double rawCurrent = configuration.currentDirection() == DischargeCurrentDirection.NEGATIVE
+				? -domainCurrentMagnitude : domainCurrentMagnitude;
 		var cells = Map.of(
-				1, new CalibrationMeasurement.Cell(1, 2.30, 25.0, 1_000, 90.0, 95.0, 1_000.0, null),
-				2, new CalibrationMeasurement.Cell(2, 2.31, 25.0, 1_001, 89.0, 94.0, 1_001.0, null));
+				1, new CalibrationMeasurement.Cell(1, cellOneVoltage, 25.0, 1_000, 90.0, 95.0, 1_000.0, null),
+				2, new CalibrationMeasurement.Cell(2, cellTwoVoltage, 25.0, 1_001, 89.0, 94.0, 1_001.0, null));
+		double stringVoltage = cellOneVoltage + cellTwoVoltage;
 		return new CalibrationMeasurement(generation, sequence, capturedAt, configuration.cellCount(), 25.0,
 				rawCurrent, configuration.currentDirection().toDomainCurrent(rawCurrent), capturedAt,
 				CurrentQuality.FRESH, null, configuration.currentDirection(), configuration.mappingVersion(), 90.0, 95.0,
-				4.61, 2.30, 2.305, 25.0, 1_000.5, cells, null);
+				stringVoltage, stringVoltage / 2.0, stringVoltage / 2.0, 25.0, 1_000.5, cells, null);
 	}
 
 	private void assertWorkerState(long eventId, long stageId, int sampleCount, int measurementRevision,

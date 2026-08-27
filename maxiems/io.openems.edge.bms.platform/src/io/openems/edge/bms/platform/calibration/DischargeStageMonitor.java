@@ -1,7 +1,10 @@
 package io.openems.edge.bms.platform.calibration;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import io.openems.edge.bms.core.calculation.CapacityTemperatureFactor;
@@ -33,7 +36,8 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		if (stageType != CalibrationStageType.DISCHARGE) {
 			throw new IllegalArgumentException("DischargeStageMonitor does not support " + stageType);
 		}
-		if (checkpoint != null && checkpoint.endpoint() != null) {
+		if (checkpoint != null && checkpoint.endpoint() != null
+				&& checkpoint.effectiveSafetyState() != SafetyState.LATCHED) {
 			if (checkpoint.endpoint().resultMethod() == CapacityResultMethod.FULL_CUTOFF
 					&& checkpoint.endpoint().kcFactor() == null) {
 				return new CalibrationStageEvaluation<>(checkpoint,
@@ -46,19 +50,21 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		var blockers = new ArrayList<>(CalibrationMeasurementValidator.validate(configuration, measurement, nowMillis,
 				CalibrationMeasurementValidator.Requirements.discharge()));
 		if (blockers.isEmpty()) {
-			addOrderingBlockers(configuration, measurement, checkpoint, blockers);
+			addOrderingBlockers(configuration, measurement, checkpoint, blockers,
+					checkpoint != null && checkpoint.effectiveSafetyState() == SafetyState.LATCHED);
 		}
 		if (!blockers.isEmpty()) {
 			return new CalibrationStageEvaluation<>(checkpoint, blockers, List.of(),
 					List.of(PersistenceReason.QUALITY_CHANGE), Recommendation.BLOCKED);
 		}
 
+		var safetyState = checkpoint == null ? SafetyState.CLEAR : checkpoint.effectiveSafetyState();
 		double rawUsedAh = checkpoint == null ? 0.0 : checkpoint.rawUsedAh();
 		double deltaAh = 0.0;
 		// A calculator activate/modified publishes a new opaque generation. The
 		// first accepted sample in that generation is an anchor only: integrating
 		// from the previous generation would count the restart/revalidation gap.
-		if (isContinuousMeasurement(configuration, measurement, checkpoint)) {
+		if (safetyState != SafetyState.LATCHED && isContinuousMeasurement(configuration, measurement, checkpoint)) {
 			long wallClockElapsedMillis = measurement.currentMeasuredAt() - checkpoint.lastCurrentMeasuredAt();
 			long elapsedMillis = CalibrationDemoTimeScale.scaledElapsedMillis(wallClockElapsedMillis,
 					demoTimeScaleFactor);
@@ -85,10 +91,44 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 			persistence.add(PersistenceReason.DOD_MILESTONE_5_PERCENT);
 		}
 
-		Endpoint endpoint = cutoff(configuration, measurement, rawUsedAh, temperatureSum, temperatureSampleCount);
-		if (endpoint != null) {
-			milestones.add(new Milestone(MilestoneType.CUTOFF, endpoint.cellVoltageV()));
-			persistence.add(PersistenceReason.CUTOFF);
+		boolean sameGeneration = checkpoint != null
+				&& measurement.snapshotGeneration().equals(checkpoint.snapshotGeneration());
+		Map<Integer, PerCellState> previousCellState = checkpoint == null ? Map.of()
+				: sameGeneration ? checkpoint.perCellState()
+						: checkpoint.perCellState().entrySet().stream()
+								.filter(entry -> Boolean.TRUE.equals(entry.getValue().cutoffReached()))
+								.collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+		var cellUpdate = safetyState == SafetyState.LATCHED
+				? new CellUpdate(previousCellState, List.of())
+				: updatePerCellState(configuration, measurement, rawUsedAh, previousCellState);
+		var safetyTriggers = checkpoint == null ? List.<SafetyTrigger>of() : checkpoint.safetyTriggers();
+		var newSafetyTriggers = List.<SafetyTrigger>of();
+		Double frozenUsedAh = checkpoint == null ? null : checkpoint.frozenUsedAh();
+		if (safetyState == SafetyState.CLEAR) {
+			newSafetyTriggers = measurement.cells().values().stream()
+					.filter(cell -> cell.voltageV() <= configuration.safetyFloorVoltagePerCell())
+					.map(cell -> new SafetyTrigger(cell.cellId(), cell.voltageV())).toList();
+			if (!newSafetyTriggers.isEmpty()) {
+				safetyState = SafetyState.LATCHED;
+				safetyTriggers = newSafetyTriggers;
+				frozenUsedAh = rawUsedAh;
+				persistence.add(PersistenceReason.SAFETY_FLOOR);
+			}
+		}
+		Endpoint endpoint = null;
+		if (configuration.dischargeEndpointMode() == DischargeEndpointMode.FULL_CUTOFF) {
+			if (!cellUpdate.newEndpoints().isEmpty()) {
+				milestones.add(new Milestone(MilestoneType.CUTOFF, configuration.cutoffVoltagePerCell()));
+				persistence.add(PersistenceReason.CUTOFF);
+			}
+			if (cellUpdate.states().size() == configuration.cellCount()
+					&& cellUpdate.states().values().stream().allMatch(value -> Boolean.TRUE.equals(value.cutoffReached()))) {
+				var last = cellUpdate.newEndpoints().isEmpty() ? null
+						: cellUpdate.newEndpoints().get(cellUpdate.newEndpoints().size() - 1);
+				endpoint = endpoint(configuration, EndpointType.CUTOFF, last == null ? null : last.cellIndex(),
+						configuration.cutoffVoltagePerCell(), measurement, rawUsedAh, temperatureSum,
+						temperatureSampleCount);
+			}
 		} else if (configuration.dischargeEndpointMode() == DischargeEndpointMode.PARTIAL_DOD
 				&& dodPercent >= configuration.targetDodPercent()) {
 			endpoint = endpoint(configuration, EndpointType.TARGET_DOD, null, null, measurement, rawUsedAh,
@@ -98,7 +138,9 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		}
 		var updated = new Checkpoint(measurement.snapshotGeneration(), measurement.snapshotSequence(),
 				measurement.capturedAt(), measurement.currentMeasuredAt(), measurement.domainCurrentA(), deltaAh, rawUsedAh, dodPercent,
-				Math.max(previousMilestone, currentMilestone), temperatureSum, temperatureSampleCount, endpoint);
+				Math.max(previousMilestone, currentMilestone), temperatureSum, temperatureSampleCount, endpoint,
+				cellUpdate.states(), cellUpdate.newEndpoints(), safetyState, frozenUsedAh, safetyTriggers,
+				newSafetyTriggers);
 		if (endpoint != null && endpoint.kcFactor() == null
 				&& endpoint.resultMethod() == CapacityResultMethod.FULL_CUTOFF) {
 			return new CalibrationStageEvaluation<>(updated,
@@ -106,12 +148,14 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 					Recommendation.BLOCKED);
 		}
 		return new CalibrationStageEvaluation<>(updated, List.of(), milestones, persistence,
-				endpoint == null ? Recommendation.CONTINUE : Recommendation.READY_TO_COMPLETE);
+				safetyState == SafetyState.LATCHED ? Recommendation.CONTINUE
+						: endpoint == null ? Recommendation.CONTINUE : Recommendation.READY_TO_COMPLETE);
 	}
 
 	private static void addOrderingBlockers(CalibrationEventConfiguration configuration,
-			CalibrationMeasurement measurement, Checkpoint checkpoint, List<CalibrationBlocker> blockers) {
-		if (measurement.domainCurrentA() <= configuration.currentDeadbandA()) {
+			CalibrationMeasurement measurement, Checkpoint checkpoint, List<CalibrationBlocker> blockers,
+			boolean safetyLatched) {
+		if (!safetyLatched && measurement.domainCurrentA() <= configuration.currentDeadbandA()) {
 			blockers.add(CalibrationBlocker.PHASE_CURRENT_INCONSISTENT);
 		}
 		if (checkpoint == null) {
@@ -144,21 +188,27 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		return elapsedMillis > 0 && elapsedMillis <= configuration.sampleIntervalSeconds() * 1_000L;
 	}
 
-	private static Endpoint cutoff(CalibrationEventConfiguration configuration, CalibrationMeasurement measurement,
-			double rawUsedAh, double temperatureSum, int temperatureSampleCount) {
-		CalibrationMeasurement.Cell selected = null;
-		for (var cell : measurement.cells().values()) {
-			if (cell.voltageV() > configuration.cutoffVoltagePerCell()) {
+	private static CellUpdate updatePerCellState(CalibrationEventConfiguration configuration,
+			CalibrationMeasurement measurement, double rawUsedAh, Map<Integer, PerCellState> previous) {
+		var states = new LinkedHashMap<Integer, PerCellState>();
+		var endpoints = new ArrayList<CutoffEndpoint>();
+		for (int cellIndex = 1; cellIndex <= configuration.cellCount(); cellIndex++) {
+			var cell = measurement.cells().get(cellIndex);
+			var prior = previous.get(cellIndex);
+			if (prior != null && Boolean.TRUE.equals(prior.cutoffReached())) {
+				states.put(cellIndex, prior);
 				continue;
 			}
-			if (selected == null || cell.voltageV() < selected.voltageV()
-					|| cell.voltageV().equals(selected.voltageV()) && cell.cellId() < selected.cellId()) {
-				selected = cell;
+			if (cell.voltageV() <= configuration.cutoffVoltagePerCell()) {
+				var state = new PerCellState(cell.voltageV(), rawUsedAh, Boolean.TRUE,
+						cell.voltageV(), rawUsedAh);
+				states.put(cellIndex, state);
+				endpoints.add(new CutoffEndpoint(cellIndex, cell.voltageV(), rawUsedAh));
+			} else {
+				states.put(cellIndex, new PerCellState(cell.voltageV(), rawUsedAh, null, null, null));
 			}
 		}
-		return selected == null ? null
-				: endpoint(configuration, EndpointType.CUTOFF, selected.cellId(), selected.voltageV(), measurement,
-						rawUsedAh, temperatureSum, temperatureSampleCount);
+		return new CellUpdate(states, endpoints);
 	}
 
 	private static Endpoint endpoint(CalibrationEventConfiguration configuration, EndpointType endpointType,
@@ -186,7 +236,50 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 
 	public record Checkpoint(UUID snapshotGeneration, long snapshotSequence, long lastCapturedAt,
 			long lastCurrentMeasuredAt, double lastDomainCurrentA, double lastDeltaAh, double rawUsedAh, double dodPercent,
-			int lastDodMilestonePercent, double temperatureSum, int temperatureSampleCount, Endpoint endpoint) {
+			int lastDodMilestonePercent, double temperatureSum, int temperatureSampleCount, Endpoint endpoint,
+			Map<Integer, PerCellState> perCellState, List<CutoffEndpoint> newCutoffEndpoints,
+			SafetyState safetyState, Double frozenUsedAh, List<SafetyTrigger> safetyTriggers,
+			List<SafetyTrigger> newSafetyTriggers) {
+		public Checkpoint {
+			perCellState = perCellState == null ? Map.of()
+					: Collections.unmodifiableMap(new LinkedHashMap<>(perCellState));
+			newCutoffEndpoints = newCutoffEndpoints == null ? List.of() : List.copyOf(newCutoffEndpoints);
+			safetyTriggers = safetyTriggers == null ? List.of() : List.copyOf(safetyTriggers);
+			newSafetyTriggers = newSafetyTriggers == null ? List.of() : List.copyOf(newSafetyTriggers);
+		}
+
+		public Checkpoint(UUID snapshotGeneration, long snapshotSequence, long lastCapturedAt,
+				long lastCurrentMeasuredAt, double lastDomainCurrentA, double lastDeltaAh, double rawUsedAh,
+				double dodPercent, int lastDodMilestonePercent, double temperatureSum, int temperatureSampleCount,
+				Endpoint endpoint, Map<Integer, PerCellState> perCellState, List<CutoffEndpoint> newCutoffEndpoints) {
+			this(snapshotGeneration, snapshotSequence, lastCapturedAt, lastCurrentMeasuredAt, lastDomainCurrentA,
+					lastDeltaAh, rawUsedAh, dodPercent, lastDodMilestonePercent, temperatureSum,
+					temperatureSampleCount, endpoint, perCellState, newCutoffEndpoints, SafetyState.CLEAR, null,
+					List.of(), List.of());
+		}
+
+		SafetyState effectiveSafetyState() {
+			return safetyState == null ? SafetyState.CLEAR : safetyState;
+		}
+	}
+
+	public record PerCellState(double lastVoltageV, double lastRawUsedAh, Boolean cutoffReached,
+			Double cutoffVoltageV, Double cellUsableCapacityAh) {
+	}
+
+	public record CutoffEndpoint(int cellIndex, double cutoffVoltageV, double cellUsableCapacityAh) {
+	}
+
+	public record SafetyTrigger(int cellIndex, double voltageV) {
+	}
+
+	public enum SafetyState {
+		CLEAR,
+		LATCHED,
+		STOP_CONFIRMED
+	}
+
+	private record CellUpdate(Map<Integer, PerCellState> states, List<CutoffEndpoint> newEndpoints) {
 	}
 
 	public record Endpoint(EndpointType type, Integer cellId, Double cellVoltageV, UUID snapshotGeneration,

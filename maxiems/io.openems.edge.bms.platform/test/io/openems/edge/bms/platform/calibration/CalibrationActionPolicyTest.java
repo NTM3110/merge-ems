@@ -246,6 +246,14 @@ public class CalibrationActionPolicyTest {
 	}
 
 	@Test
+	public void confirmedSafetyStopOffersOnlyDedicatedRedoOrAbortPath() {
+		var actions = CalibrationActionPolicy.derive(detail(CalibrationStageType.DISCHARGE, EventStatus.BLOCKED,
+				StageState.BLOCKED, "SAFETY_FLOOR_REACHED", List.of("SAFETY_FLOOR_REACHED"), List.of()));
+		assertEquals(List.of(ActionCode.ABORT_EVENT),
+				actions.stream().map(CalibrationEventModels.AllowedAction::code).toList());
+	}
+
+	@Test
 	public void validatesVersionReasonAndGapAcknowledgement() {
 		var detail = detail(CalibrationStageType.SIX_MONTH_INSPECTION, EventStatus.ACTIVE, StageState.ACTIVE, null,
 				List.of(), List.of("LINKED_PERIODIC_CAPACITY_RECORD"));

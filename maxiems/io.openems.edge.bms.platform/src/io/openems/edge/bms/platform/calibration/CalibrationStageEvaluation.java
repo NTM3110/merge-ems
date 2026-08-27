@@ -24,7 +24,8 @@ public record CalibrationStageEvaluation<C>(C checkpoint, List<CalibrationBlocke
 		CURRENT_PEAK,
 		DOD_MILESTONE_5_PERCENT,
 		TARGET_DOD,
-		CUTOFF
+		CUTOFF,
+		SAFETY_FLOOR
 	}
 
 	public record Milestone(MilestoneType type, double value) {
