@@ -33,6 +33,8 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ActionInt
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAction;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CellSample;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CreateCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CurvePoint;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CurvePointPage;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeletedEvent;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
@@ -40,6 +42,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventStat
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventSummary;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Process;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ProcessState;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ReferenceCurve;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Sample;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Stage;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.StageState;
@@ -87,12 +90,35 @@ public class CalibrationJsonApiTest {
 				CalibrationJsonApi.START_PROCESS, CalibrationJsonApi.COMPLETE_PROCESS,
 				CalibrationJsonApi.CONFIRM_DISCHARGE_STOPPED,
 				CalibrationJsonApi.CONFIGURE_DEMO_TIME_SCALE, CalibrationJsonApi.REDO_STAGE,
-				CalibrationJsonApi.SAMPLES, CalibrationJsonApi.HISTORY)) {
+				CalibrationJsonApi.SAMPLES, CalibrationJsonApi.CURVE_POINTS, CalibrationJsonApi.HISTORY)) {
 			var call = new Call<JsonrpcRequest, JsonrpcResponse>(new GenericJsonrpcRequest(method, new JsonObject()));
 			builder.handle(call);
 			assertEquals("BMS session is invalid or expired",
 					call.getResponse().toJsonObject().getAsJsonObject("error").get("message").getAsString());
 		}
+	}
+
+	@Test
+	public void curvePointsRouteParsesFiltersAndSerializesPublishedMetadata() throws Exception {
+		var service = new CaptureService();
+		var api = api(service, Set.of(PlatformRole.BMS_VIEWER));
+		var params = token("valid-token");
+		params.addProperty("calibrationEventId", 42);
+		params.addProperty("curveVersionId", 91);
+		params.addProperty("cellIndex", 7);
+		params.addProperty("offset", 2);
+		params.addProperty("limit", 20);
+		var result = invoke(api, CalibrationJsonApi.CURVE_POINTS, params);
+		assertEquals(42, service.curveEventId);
+		assertEquals(91L, service.curveVersionId);
+		assertEquals(7, service.curveCellIndex);
+		assertEquals(2, service.curveOffset);
+		assertEquals(20, service.curveLimit);
+		assertEquals(91, result.getAsJsonObject("referenceCurve").get("curveVersionId").getAsLong());
+		assertTrue(result.getAsJsonObject("referenceCurve").get("activeBaseline").getAsBoolean());
+		assertEquals(1, result.getAsJsonArray("points").size());
+		assertEquals(55.5556, result.getAsJsonArray("points").get(0).getAsJsonObject()
+				.get("normalizedActualDodPercent").getAsDouble(), 0.000001);
 	}
 
 	@Test
@@ -574,6 +600,11 @@ public class CalibrationJsonApiTest {
 		private AuthenticatedPrincipal sessionPrincipal;
 		private long startedWithVersion = -1;
 		private DeleteDraftCommand deletedCommand;
+		private long curveEventId;
+		private Long curveVersionId;
+		private Integer curveCellIndex;
+		private int curveOffset;
+		private int curveLimit;
 
 		@Override
 		protected EventDetail createFromSynchronizedString(CreateCommand command) {
@@ -594,6 +625,21 @@ public class CalibrationJsonApiTest {
 		public DeletedEvent deleteDraft(DeleteDraftCommand command, AuthenticatedPrincipal principal) {
 			this.deletedCommand = command;
 			return new DeletedEvent(command.calibrationEventId());
+		}
+
+		@Override
+		public CurvePointPage curvePoints(long eventId, Long curveVersionId, Integer cellIndex, int offset, int limit,
+				AuthenticatedPrincipal principal) {
+			this.curveEventId = eventId;
+			this.curveVersionId = curveVersionId;
+			this.curveCellIndex = cellIndex;
+			this.curveOffset = offset;
+			this.curveLimit = limit;
+			var metadata = new ReferenceCurve(91, eventId, STRING_ID, 7, 17, 0, 1, 200, 180, 184,
+					110, 1, "abc", Instant.parse("2026-08-27T00:00:00Z"), true);
+			var point = new CurvePoint(91, 7, 0, 501, 50, 55.5556, 100, 2.04, 25.1, 1800,
+					44.4, 88.1, 224.4, 2.04, "VALID", true);
+			return new CurvePointPage(metadata, offset, limit, 1, List.of(point));
 		}
 	}
 

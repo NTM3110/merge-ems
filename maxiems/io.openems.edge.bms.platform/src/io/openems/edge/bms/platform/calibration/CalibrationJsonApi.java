@@ -25,6 +25,9 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventConfiguration.Di
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ActionCode;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAction;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CellSample;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CurvePoint;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CurvePointPage;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ReferenceCurve;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfirmDischargeStoppedCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
@@ -67,6 +70,7 @@ public class CalibrationJsonApi implements JsonApi {
 	public static final String EXECUTE_STAGE_ACTION = "bms.calibration.executeStageAction";
 	public static final String REDO_STAGE = "bms.calibration.redoStage";
 	public static final String SAMPLES = "bms.calibration.samples";
+	public static final String CURVE_POINTS = "bms.calibration.curvePoints";
 	public static final String HISTORY = "bms.calibration.history";
 
 	@Reference
@@ -181,6 +185,16 @@ public class CalibrationJsonApi implements JsonApi {
 			values.forEach(value -> array.add(sample(value)));
 			result.add("samples", array);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
+		});
+		builder.handleRequest(CURVE_POINTS, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			var offset = optionalInt(params, "offset");
+			var limit = optionalInt(params, "limit");
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), curvePointPage(this.service.curvePoints(
+					requiredLong(params, "calibrationEventId"), optionalLong(params, "curveVersionId"),
+					optionalInt(params, "cellIndex"), offset == null ? 0 : offset, limit == null ? 500 : limit,
+					principal)));
 		});
 		builder.handleRequest(HISTORY, call -> {
 			var params = call.getRequest().getParams();
@@ -327,9 +341,64 @@ public class CalibrationJsonApi implements JsonApi {
 		var processes = new JsonArray();
 		value.processes().forEach(process -> processes.add(process(process)));
 		json.add("processes", processes);
+		json.add("referenceCurve", value.referenceCurve() == null ? JsonNull.INSTANCE
+				: referenceCurve(value.referenceCurve()));
 		var actions = new JsonArray();
 		value.allowedActions().forEach(action -> actions.add(action(action)));
 		json.add("allowedActions", actions);
+		return json;
+	}
+
+	private static JsonObject referenceCurve(ReferenceCurve value) {
+		var json = new JsonObject();
+		json.addProperty("curveVersionId", value.curveVersionId());
+		json.addProperty("calibrationEventId", value.calibrationEventId());
+		json.addProperty("stringId", value.stringId().toString());
+		json.addProperty("calibrationStageId", value.calibrationStageId());
+		json.addProperty("calibrationProcessId", value.calibrationProcessId());
+		json.addProperty("processAttemptNumber", value.processAttemptNumber());
+		json.addProperty("curveSchemaVersion", value.curveSchemaVersion());
+		json.addProperty("capacityReferenceAh", value.capacityReferenceAh());
+		json.addProperty("stringSafeUsableCapacityAh", value.stringSafeUsableCapacityAh());
+		json.addProperty("allCellsEndpointAh", value.allCellsEndpointAh());
+		json.addProperty("cellCount", value.cellCount());
+		json.addProperty("pointCount", value.pointCount());
+		json.addProperty("contentHash", value.contentHash());
+		add(json, "publishedAt", value.publishedAt());
+		json.addProperty("activeBaseline", value.activeBaseline());
+		return json;
+	}
+
+	private static JsonObject curvePointPage(CurvePointPage value) {
+		var json = new JsonObject();
+		json.add("referenceCurve", referenceCurve(value.referenceCurve()));
+		json.addProperty("offset", value.offset());
+		json.addProperty("limit", value.limit());
+		json.addProperty("total", value.total());
+		var points = new JsonArray();
+		value.points().forEach(point -> points.add(curvePoint(point)));
+		json.add("points", points);
+		return json;
+	}
+
+	private static JsonObject curvePoint(CurvePoint value) {
+		var json = new JsonObject();
+		json.addProperty("curveVersionId", value.curveVersionId());
+		json.addProperty("cellIndex", value.cellIndex());
+		json.addProperty("pointOrder", value.pointOrder());
+		json.addProperty("calibrationSampleId", value.calibrationSampleId());
+		json.addProperty("milestonePercent", value.milestonePercent());
+		json.addProperty("normalizedActualDodPercent", value.normalizedActualDodPercent());
+		json.addProperty("dischargedAh", value.dischargedAh());
+		json.addProperty("cellVoltageV", value.cellVoltageV());
+		add(json, "cellTemperatureC", value.cellTemperatureC());
+		add(json, "cellResistanceUohm", value.cellResistanceUohm());
+		add(json, "cellSocPct", value.cellSocPct());
+		add(json, "cellSohPct", value.cellSohPct());
+		add(json, "stringVoltageV", value.stringVoltageV());
+		add(json, "averageVoltageV", value.averageVoltageV());
+		json.addProperty("quality", value.quality());
+		json.addProperty("usable", value.usable());
 		return json;
 	}
 

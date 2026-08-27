@@ -23,6 +23,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDra
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeletedEvent;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventHistory;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CurvePointPage;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventSummary;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ExecuteActionCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ManualEvidenceCommand;
@@ -161,6 +162,12 @@ public class CalibrationEventService {
 		return this.store.samples(eventId);
 	}
 
+	public CurvePointPage curvePoints(long eventId, Long curveVersionId, Integer cellIndex, int offset, int limit,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireViewer(principal);
+		return this.store.curvePoints(eventId, curveVersionId, cellIndex, offset, limit);
+	}
+
 	public EventDetail start(long eventId, long expectedEventVersion, AuthenticatedPrincipal principal)
 			throws SQLException {
 		requireOperator(principal);
@@ -230,7 +237,7 @@ public class CalibrationEventService {
 	private EventDetail withActions(EventDetail detail) {
 		return new EventDetail(detail.event(), detail.configuration(), detail.referenceCalibrationEventId(),
 				detail.blockers(), detail.missingEvidence(), detail.stages(), detail.processes(),
-				CalibrationActionPolicy.derive(detail));
+				detail.referenceCurve(), CalibrationActionPolicy.derive(detail));
 	}
 
 	private static void requireOperator(AuthenticatedPrincipal principal) {

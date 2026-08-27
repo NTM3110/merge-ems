@@ -954,7 +954,7 @@ public class CalibrationSchemaPostgresTest {
 	}
 
 	@Test
-	public void partialCutoffStaysActiveThenAuthoritativeAllCellsCompletesWithCapacitySummary() throws Exception {
+	public void allCellsCompletionPublishesNormalizedPerCellCurveAndActivatesBaseline() throws Exception {
 		var actorId = UUID.randomUUID();
 		var stringId = UUID.randomUUID();
 		try (var connection = this.dataSource.getConnection()) {
@@ -997,8 +997,23 @@ public class CalibrationSchemaPostgresTest {
 		assertEquals(Recommendation.CONTINUE, partial.recommendation());
 		assertTrue(store.persistWorkerEvaluation(worker,
 				new SampleWrite(partialMeasurement, partial, "VALID", null, partialAt)));
+		// One source sample is simultaneously cell 1's cutoff and a rated-DOD
+		// milestone. Publication must dedupe it, while cell 2 may still use it before
+		// its later cutoff.
+		try (var connection = this.dataSource.getConnection(); var insert = connection.prepareStatement("""
+			INSERT INTO bms.calibration_sample_reason
+				(calibration_sample_id,persistence_reason,reason_key,milestone_value)
+			SELECT id,'DOD_MILESTONE_5_PERCENT','DOD_PERCENT:5.0',5.0
+			FROM bms.calibration_sample
+			WHERE calibration_process_id=? AND snapshot_generation=? AND snapshot_sequence=2
+			""")) {
+			insert.setLong(1, dischargeProcess.id());
+			insert.setObject(2, generation);
+			assertEquals(1, insert.executeUpdate());
+		}
 
 		var partialDetail = store.get(active.event().id());
+		assertNull(partialDetail.referenceCurve());
 		var partialProcess = partialDetail.processes().stream().filter(value -> value.id() == dischargeProcess.id())
 				.findFirst().orElseThrow();
 		assertEquals("ACTIVE", partialProcess.state().name());
@@ -1036,6 +1051,21 @@ public class CalibrationSchemaPostgresTest {
 		assertEquals(firstCellCapacityAh, completedRuntime.get("stringSafeUsableCapacityAh").getAsDouble(), 0.000001);
 		assertEquals(endpoint.checkpoint().rawUsedAh(),
 				completedRuntime.get("allCellsEndpointAh").getAsDouble(), 0.000001);
+		assertTrue(completedDetail.referenceCurve() != null);
+		assertTrue(completedDetail.referenceCurve().activeBaseline());
+		assertEquals(3, completedDetail.referenceCurve().pointCount());
+		var curve = store.curvePoints(active.event().id(), null, null, 0, 100);
+		assertEquals(3, curve.total());
+		assertEquals(List.of(1, 2, 2), curve.points().stream().map(value -> value.cellIndex()).toList());
+		assertEquals(List.of(0, 0, 1), curve.points().stream().map(value -> value.pointOrder()).toList());
+		assertEquals(100.0, curve.points().get(0).normalizedActualDodPercent(), 0.000001);
+		assertTrue(curve.points().get(1).normalizedActualDodPercent() < 100.0);
+		assertEquals(100.0, curve.points().get(2).normalizedActualDodPercent(), 0.000001);
+		assertEquals(partialMeasurement.cells().get(2).voltageV(), curve.points().get(1).cellVoltageV(), 0.0);
+		var cellTwo = store.curvePoints(active.event().id(), completedDetail.referenceCurve().curveVersionId(), 2, 0, 1);
+		assertEquals(2, cellTwo.total());
+		assertEquals(1, cellTwo.points().size());
+		assertEquals(2, cellTwo.points().get(0).cellIndex());
 	}
 
 	@Test
@@ -1132,6 +1162,121 @@ public class CalibrationSchemaPostgresTest {
 	}
 
 	@Test
+	public void invalidCurveEvidenceRollsBackAllCellsCompletionAndPublication() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) { seed(connection, actorId, stringId); }
+		var store = store();
+		var actor = operator(actorId);
+		var active = store.start(store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor))
+				.event().id(), 0, actor);
+		var dischargeStage = active.stages().stream()
+				.filter(value -> value.type() == CalibrationStageType.DISCHARGE).findFirst().orElseThrow();
+		var dischargeProcess = active.processes().stream()
+				.filter(value -> value.calibrationStageId() == dischargeStage.id()
+						&& "CONTROLLED_DISCHARGE".equals(value.type()))
+				.findFirst().orElseThrow();
+		activateStage(active.event().id(), dischargeStage.id());
+		try (var connection = this.dataSource.getConnection(); var update = connection.prepareStatement("""
+			UPDATE bms.calibration_process SET state='ACTIVE',started_at=now() WHERE id=?
+			""")) {
+			update.setLong(1, dischargeProcess.id());
+			assertEquals(1, update.executeUpdate());
+		}
+		var worker = store.activeWorkerEvents().stream()
+				.filter(value -> value.eventId() == active.event().id() && value.processId() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		var generation = UUID.randomUUID();
+		long firstAt = System.currentTimeMillis();
+		var monitor = new io.openems.edge.bms.platform.calibration.DischargeStageMonitor();
+		var anchorMeasurement = dischargeMeasurement(worker, generation, 1, firstAt, 2.30, 2.31);
+		var anchor = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				anchorMeasurement, null, firstAt, 1);
+		assertTrue(store.persistWorkerEvaluation(worker,
+				new SampleWrite(anchorMeasurement, anchor, "VALID", null, firstAt)));
+		long partialAt = firstAt + 2_000;
+		var partialMeasurement = dischargeMeasurement(worker, generation, 2, partialAt, 1.79, 1.90);
+		var partial = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
+				partialMeasurement, anchor.checkpoint(), partialAt, 1);
+		assertTrue(store.persistWorkerEvaluation(worker,
+				new SampleWrite(partialMeasurement, partial, "VALID", null, partialAt)));
+		try (var connection = this.dataSource.getConnection(); var corrupt = connection.prepareStatement("""
+			UPDATE bms.calibration_cell_cutoff_crossing SET cell_usable_capacity_ah=0
+			WHERE calibration_process_id=? AND process_attempt_number=0 AND cell_index=1
+			""")) {
+			corrupt.setLong(1, dischargeProcess.id());
+			assertEquals(1, corrupt.executeUpdate());
+		}
+		var restarted = store.activeWorkerEvents().stream()
+				.filter(value -> value.eventId() == active.event().id() && value.processId() == dischargeProcess.id())
+				.findFirst().orElseThrow();
+		var checkpoint = GSON.fromJson(restarted.runtimeCheckpoint(),
+				io.openems.edge.bms.platform.calibration.DischargeStageMonitor.Checkpoint.class);
+		long finalAt = partialAt + 2_000;
+		var finalMeasurement = dischargeMeasurement(restarted, generation, 3, finalAt, 1.76, 1.78);
+		var endpoint = monitor.evaluate(restarted.configuration(), CalibrationStageType.DISCHARGE,
+				finalMeasurement, checkpoint, finalAt, 1);
+		assertThrows(IllegalStateException.class, () -> store.persistWorkerEvaluation(restarted,
+				new SampleWrite(finalMeasurement, endpoint, "VALID", null, finalAt)));
+
+		var rolledBack = store.get(active.event().id());
+		assertNull(rolledBack.referenceCurve());
+		assertEquals(ProcessState.ACTIVE, rolledBack.processes().stream()
+				.filter(value -> value.id() == dischargeProcess.id()).findFirst().orElseThrow().state());
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT (SELECT count(*) FROM bms.calibration_curve_version WHERE calibration_event_id=?),
+				(SELECT count(*) FROM bms.calibration_active_baseline WHERE string_id=?),
+				(SELECT count(*) FROM bms.calibration_cell_cutoff_crossing WHERE calibration_process_id=?)
+			""")) {
+			query.setLong(1, active.event().id());
+			query.setObject(2, stringId);
+			query.setLong(3, dischargeProcess.id());
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(0, result.getInt(1));
+				assertEquals(0, result.getInt(2));
+				assertEquals(1, result.getInt(3));
+			}
+		}
+	}
+
+	@Test
+	public void abortedInitialBaselineNeverPublishesReferenceCurve() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) {
+			seed(connection, actorId, stringId);
+		}
+		var store = store();
+		var actor = operator(actorId);
+		var active = store.start(store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor))
+				.event().id(), 0, actor);
+		try (var connection = this.dataSource.getConnection(); var abort = connection.prepareStatement("""
+			UPDATE bms.calibration_event
+			SET status='ABORTED',current_stage_id=NULL,closed_at=now(),updated_at=now()
+			WHERE id=?
+			""")) {
+			abort.setLong(1, active.event().id());
+			assertEquals(1, abort.executeUpdate());
+		}
+		var aborted = store.get(active.event().id());
+		assertEquals(EventStatus.ABORTED, aborted.event().status());
+		assertNull(aborted.referenceCurve());
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT (SELECT count(*) FROM bms.calibration_curve_version WHERE calibration_event_id=?),
+				(SELECT count(*) FROM bms.calibration_active_baseline WHERE calibration_event_id=?)
+			""")) {
+			query.setLong(1, active.event().id());
+			query.setLong(2, active.event().id());
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(0, result.getInt(1));
+				assertEquals(0, result.getInt(2));
+			}
+		}
+	}
+
+	@Test
 	public void safetyFloorWinsOverAllCellsFreezesCapacityAndConfirmsOnlyAfterFreshZeroCurrent() throws Exception {
 		var actorId = UUID.randomUUID();
 		var stringId = UUID.randomUUID();
@@ -1172,6 +1317,7 @@ public class CalibrationSchemaPostgresTest {
 				new SampleWrite(safetyMeasurement, safety, "VALID", null, safetyAt)));
 
 		var latched = store.get(active.event().id());
+		assertNull(latched.referenceCurve());
 		var latchedProcess = latched.processes().stream().filter(value -> value.id() == dischargeProcess.id())
 				.findFirst().orElseThrow();
 		var runtime = latchedProcess.dischargeRuntime().getAsJsonObject();

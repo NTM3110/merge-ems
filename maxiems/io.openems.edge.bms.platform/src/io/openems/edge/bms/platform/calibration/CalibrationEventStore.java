@@ -10,7 +10,9 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -39,6 +41,9 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeletedEv
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventStatus;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventSummary;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ReferenceCurve;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CurvePoint;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CurvePointPage;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ExecuteActionCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventHistory;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ManualEvidence;
@@ -212,6 +217,51 @@ public class CalibrationEventStore {
 				}
 			}
 			return List.copyOf(samples);
+		}
+	}
+
+	public CurvePointPage curvePoints(long eventId, Long curveVersionId, Integer cellIndex, int offset, int limit)
+			throws SQLException {
+		if (offset < 0) throw new IllegalArgumentException("offset must be at least zero");
+		if (limit < 1 || limit > 2_000) throw new IllegalArgumentException("limit must be between 1 and 2000");
+		if (cellIndex != null && cellIndex < 1) throw new IllegalArgumentException("cellIndex must be positive");
+		try (var connection = this.database.getConnection()) {
+			loadDetail(connection, eventId, false);
+			var curve = loadReferenceCurve(connection, eventId, curveVersionId);
+			if (curve == null) throw new IllegalArgumentException("Published reference curve was not found");
+			long total;
+			try (var count = connection.prepareStatement("""
+				SELECT count(*) FROM bms.calibration_curve_point
+				WHERE curve_version_id=? AND (?::integer IS NULL OR cell_index=?)
+				""")) {
+				count.setLong(1, curve.curveVersionId());
+				if (cellIndex == null) count.setNull(2, Types.INTEGER); else count.setInt(2, cellIndex);
+				if (cellIndex == null) count.setNull(3, Types.INTEGER); else count.setInt(3, cellIndex);
+				try (var result = count.executeQuery()) { result.next(); total = result.getLong(1); }
+			}
+			var points = new ArrayList<CurvePoint>();
+			try (var query = connection.prepareStatement("""
+				SELECT curve_version_id,cell_index,point_order,calibration_sample_id,milestone_percent,
+					normalized_actual_dod_percent,discharged_ah,cell_voltage_v,cell_temperature_c,
+					cell_resistance_uohm,cell_soc_pct,cell_soh_pct,string_voltage_v,average_voltage_v,quality,usable
+				FROM bms.calibration_curve_point
+				WHERE curve_version_id=? AND (?::integer IS NULL OR cell_index=?)
+				ORDER BY cell_index,point_order LIMIT ? OFFSET ?
+				""")) {
+				query.setLong(1, curve.curveVersionId());
+				if (cellIndex == null) query.setNull(2, Types.INTEGER); else query.setInt(2, cellIndex);
+				if (cellIndex == null) query.setNull(3, Types.INTEGER); else query.setInt(3, cellIndex);
+				query.setInt(4, limit);
+				query.setInt(5, offset);
+				try (var result = query.executeQuery()) {
+					while (result.next()) points.add(new CurvePoint(result.getLong(1), result.getInt(2),
+							result.getInt(3), result.getLong(4), result.getDouble(5), result.getDouble(6),
+							result.getDouble(7), result.getDouble(8), number(result, 9),
+							result.getObject(10, Integer.class), number(result, 11), number(result, 12),
+							number(result, 13), number(result, 14), result.getString(15), result.getBoolean(16)));
+				}
+			}
+			return new CurvePointPage(curve, offset, limit, total, points);
 		}
 	}
 
@@ -1673,7 +1723,10 @@ public class CalibrationEventStore {
 						var capacity = refreshDischargeCapacitySummary(c, expected);
 						if (state == StageState.ACTIVE && !isDischargeSafetyLatched(c, expected)
 								&& capacity.crossedCellCount() == capacity.configuredCellCount()) {
-							historyChanged |= completeAllCellsControlledDischarge(c, expected);
+							if (completeAllCellsControlledDischarge(c, expected)) {
+								publishReferenceCurve(c, expected, capacity);
+								historyChanged = true;
+							}
 						}
 					}
 					if (automaticCompletion && samplingPolicy == CalibrationProcessDefinition.SamplingPolicy.FINAL_SNAPSHOT
@@ -1794,6 +1847,234 @@ public class CalibrationEventStore {
 		appendAutomaticProcessTransition(connection, event.eventId(), event.stageId(), event.processId(),
 				"ACTIVE", "COMPLETED", "AUTO_ALL_CELLS_CUTOFF");
 		return true;
+	}
+
+	/**
+	 * Publishes the immutable Initial Baseline curve in the same transaction that
+	 * completes ALL_CELLS. A malformed source aggregate throws and therefore rolls
+	 * back process completion and the active-baseline pointer together.
+	 */
+	private static void publishReferenceCurve(Connection connection, WorkerEvent event,
+			DischargeCapacitySummary capacity) throws SQLException {
+		if (event.configuration().eventType() != CalibrationEventType.INITIAL_BASELINE
+				|| event.stageType() != CalibrationStageType.DISCHARGE
+				|| event.configuration().capacityReferenceAh() <= 0
+				|| capacity.stringSafeUsableCapacityAh() == null || capacity.allCellsEndpointAh() == null
+				|| capacity.crossedCellCount() != event.configuration().cellCount()) {
+			throw new IllegalStateException("Initial Baseline curve source is incomplete");
+		}
+		try (var safety = connection.prepareStatement("""
+			SELECT process.state,runtime.safety_state,process.process_type
+			FROM bms.calibration_process process
+			JOIN bms.calibration_discharge_runtime runtime
+				ON runtime.calibration_process_id=process.id AND runtime.attempt_number=process.attempt_number
+			WHERE process.id=? AND process.calibration_event_id=? AND process.calibration_stage_id=?
+				AND process.attempt_number=?
+			""")) {
+			safety.setLong(1, event.processId());
+			safety.setLong(2, event.eventId());
+			safety.setLong(3, event.stageId());
+			safety.setInt(4, event.processAttemptNumber());
+			try (var result = safety.executeQuery()) {
+				if (!result.next() || !"COMPLETED".equals(result.getString(1))
+						|| !"CLEAR".equals(result.getString(2))
+						|| !"CONTROLLED_DISCHARGE".equals(result.getString(3))) {
+					throw new IllegalStateException("Initial Baseline curve requires completed safe discharge");
+				}
+			}
+		}
+
+		var candidates = loadCurveSourcePoints(connection, event);
+		var byCell = new LinkedHashMap<Integer, List<CurveSourcePoint>>();
+		for (var candidate : candidates) {
+			if (!(candidate.cellUsableCapacityAh() > 0) || !Double.isFinite(candidate.cellUsableCapacityAh())) {
+				throw new IllegalStateException("Reference curve cell capacity must be positive and finite");
+			}
+			byCell.computeIfAbsent(candidate.cellIndex(), ignored -> new ArrayList<>()).add(candidate);
+		}
+		if (byCell.size() != event.configuration().cellCount()) {
+			throw new IllegalStateException("Reference curve is missing one or more configured cells");
+		}
+		var points = new ArrayList<CurveSourcePoint>();
+		for (int cellIndex = 1; cellIndex <= event.configuration().cellCount(); cellIndex++) {
+			var source = byCell.get(cellIndex);
+			if (source == null || source.stream().noneMatch(CurveSourcePoint::cutoff)) {
+				throw new IllegalStateException("Reference curve is missing cutoff endpoint for cell " + cellIndex);
+			}
+			var bySample = new LinkedHashMap<Long, CurveSourcePoint>();
+			for (var candidate : source) {
+				if (candidate.dischargedAh() > candidate.cellUsableCapacityAh() + 1e-9) continue;
+				var previous = bySample.get(candidate.sampleId());
+				if (previous == null || candidate.cutoff()) bySample.put(candidate.sampleId(), candidate);
+			}
+			var deduped = new LinkedHashMap<String, CurveSourcePoint>();
+			for (var candidate : bySample.values()) {
+				var key = Double.toString(candidate.milestonePercent());
+				var previous = deduped.get(key);
+				if (previous == null || candidate.cutoff()) deduped.put(key, candidate);
+			}
+			var ordered = new ArrayList<>(deduped.values());
+			ordered.sort(Comparator.comparingDouble(CurveSourcePoint::dischargedAh)
+					.thenComparingLong(CurveSourcePoint::sampleId));
+			if (ordered.isEmpty() || ordered.stream().noneMatch(CurveSourcePoint::cutoff)) {
+				throw new IllegalStateException("Reference curve has no usable cutoff endpoint for cell " + cellIndex);
+			}
+			points.addAll(ordered);
+		}
+		String contentHash = curveContentHash(event, capacity, points);
+		long curveVersionId;
+		try (var insert = connection.prepareStatement("""
+			INSERT INTO bms.calibration_curve_version
+				(calibration_event_id,string_id,calibration_stage_id,calibration_process_id,
+				 process_attempt_number,curve_schema_version,capacity_reference_ah,
+				 string_safe_usable_capacity_ah,all_cells_endpoint_ah,cell_count,point_count,content_hash)
+			VALUES (?,?,?,?,?,1,?,?,?,?,?,?)
+			ON CONFLICT (calibration_process_id,process_attempt_number) DO NOTHING RETURNING id
+			""")) {
+			insert.setLong(1, event.eventId());
+			insert.setObject(2, event.stringId());
+			insert.setLong(3, event.stageId());
+			insert.setLong(4, event.processId());
+			insert.setInt(5, event.processAttemptNumber());
+			insert.setDouble(6, event.configuration().capacityReferenceAh());
+			insert.setDouble(7, capacity.stringSafeUsableCapacityAh());
+			insert.setDouble(8, capacity.allCellsEndpointAh());
+			insert.setInt(9, event.configuration().cellCount());
+			insert.setInt(10, points.size());
+			insert.setString(11, contentHash);
+			try (var result = insert.executeQuery()) {
+				if (!result.next()) throw new IllegalStateException("Reference curve was already published for this attempt");
+				curveVersionId = result.getLong(1);
+			}
+		}
+		insertCurvePoints(connection, curveVersionId, points);
+		try (var activate = connection.prepareStatement("""
+			INSERT INTO bms.calibration_active_baseline
+				(string_id,curve_version_id,calibration_event_id,activated_at)
+			VALUES (?,?,?,now())
+			ON CONFLICT (string_id) DO UPDATE SET curve_version_id=EXCLUDED.curve_version_id,
+				calibration_event_id=EXCLUDED.calibration_event_id,activated_at=EXCLUDED.activated_at
+			""")) {
+			activate.setObject(1, event.stringId());
+			activate.setLong(2, curveVersionId);
+			activate.setLong(3, event.eventId());
+			activate.executeUpdate();
+		}
+	}
+
+	private static List<CurveSourcePoint> loadCurveSourcePoints(Connection connection, WorkerEvent event)
+			throws SQLException {
+		var points = new ArrayList<CurveSourcePoint>();
+		try (var query = connection.prepareStatement("""
+			WITH source AS (
+				SELECT crossing.cell_index,sample.id AS sample_id,reason.milestone_value::double precision AS milestone,
+					sample.raw_used_ah::double precision AS discharged_ah,cell.voltage_v::double precision,
+					cell.temperature_c::double precision,cell.resistance_uohm,cell.soc_pct::double precision,
+					cell.soh_pct::double precision,sample.string_voltage_v::double precision,
+					sample.average_voltage_v::double precision,sample.quality,
+					crossing.cell_usable_capacity_ah::double precision AS cell_capacity,false AS cutoff
+				FROM bms.calibration_cell_cutoff_crossing crossing
+				JOIN bms.calibration_sample sample ON sample.calibration_process_id=crossing.calibration_process_id
+					AND sample.process_attempt_number=crossing.process_attempt_number
+				JOIN bms.calibration_sample_reason reason ON reason.calibration_sample_id=sample.id
+					AND reason.persistence_reason='DOD_MILESTONE_5_PERCENT'
+				JOIN bms.calibration_cell_sample cell ON cell.calibration_sample_id=sample.id
+					AND cell.cell_index=crossing.cell_index
+				WHERE crossing.calibration_process_id=? AND crossing.process_attempt_number=?
+					AND sample.quality='VALID' AND cell.quality='VALID' AND sample.raw_used_ah IS NOT NULL
+					AND cell.voltage_v IS NOT NULL AND reason.milestone_value IS NOT NULL
+				UNION ALL
+				SELECT crossing.cell_index,sample.id,
+					(sample.raw_used_ah/?*100)::double precision,sample.raw_used_ah::double precision,
+					cell.voltage_v::double precision,cell.temperature_c::double precision,cell.resistance_uohm,
+					cell.soc_pct::double precision,cell.soh_pct::double precision,
+					sample.string_voltage_v::double precision,sample.average_voltage_v::double precision,sample.quality,
+					crossing.cell_usable_capacity_ah::double precision,true
+				FROM bms.calibration_cell_cutoff_crossing crossing
+				JOIN bms.calibration_sample sample ON sample.id=crossing.after_sample_id
+				JOIN bms.calibration_cell_sample cell ON cell.calibration_sample_id=sample.id
+					AND cell.cell_index=crossing.cell_index
+				WHERE crossing.calibration_process_id=? AND crossing.process_attempt_number=?
+					AND sample.quality='VALID' AND cell.quality='VALID' AND sample.raw_used_ah IS NOT NULL
+					AND cell.voltage_v IS NOT NULL
+			)
+			SELECT cell_index,sample_id,milestone,discharged_ah,voltage_v,temperature_c,resistance_uohm,
+				soc_pct,soh_pct,string_voltage_v,average_voltage_v,quality,cell_capacity,cutoff
+			FROM source ORDER BY cell_index,discharged_ah,sample_id,cutoff
+			""")) {
+			query.setLong(1, event.processId());
+			query.setInt(2, event.processAttemptNumber());
+			query.setDouble(3, event.configuration().capacityReferenceAh());
+			query.setLong(4, event.processId());
+			query.setInt(5, event.processAttemptNumber());
+			try (var result = query.executeQuery()) {
+				while (result.next()) points.add(new CurveSourcePoint(result.getInt(1), result.getLong(2),
+						result.getDouble(3), result.getDouble(4), result.getDouble(5), number(result, 6),
+						result.getObject(7, Integer.class), number(result, 8), number(result, 9), number(result, 10),
+						number(result, 11), result.getString(12), result.getDouble(13), result.getBoolean(14)));
+			}
+		}
+		return points;
+	}
+
+	private static void insertCurvePoints(Connection connection, long curveVersionId,
+			List<CurveSourcePoint> points) throws SQLException {
+		try (var insert = connection.prepareStatement("""
+			INSERT INTO bms.calibration_curve_point
+				(curve_version_id,cell_index,point_order,calibration_sample_id,milestone_percent,
+				 normalized_actual_dod_percent,discharged_ah,cell_voltage_v,cell_temperature_c,
+				 cell_resistance_uohm,cell_soc_pct,cell_soh_pct,string_voltage_v,average_voltage_v,quality,usable)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,true)
+			""")) {
+			var orderByCell = new java.util.HashMap<Integer, Integer>();
+			for (var point : points) {
+				insert.setLong(1, curveVersionId);
+				insert.setInt(2, point.cellIndex());
+				insert.setInt(3, orderByCell.merge(point.cellIndex(), 1, Integer::sum) - 1);
+				insert.setLong(4, point.sampleId());
+				insert.setDouble(5, point.milestonePercent());
+				insert.setDouble(6, point.dischargedAh() / point.cellUsableCapacityAh() * 100.0);
+				insert.setDouble(7, point.dischargedAh());
+				insert.setDouble(8, point.cellVoltageV());
+				setNullableDouble(insert, 9, point.cellTemperatureC());
+				if (point.cellResistanceUohm() == null) insert.setNull(10, Types.INTEGER);
+				else insert.setInt(10, point.cellResistanceUohm());
+				setNullableDouble(insert, 11, point.cellSocPct());
+				setNullableDouble(insert, 12, point.cellSohPct());
+				setNullableDouble(insert, 13, point.stringVoltageV());
+				setNullableDouble(insert, 14, point.averageVoltageV());
+				insert.setString(15, point.quality());
+				insert.addBatch();
+			}
+			insert.executeBatch();
+		}
+	}
+
+	private static String curveContentHash(WorkerEvent event, DischargeCapacitySummary capacity,
+			List<CurveSourcePoint> points) {
+		var canonical = new StringBuilder("curve-schema=1\n")
+				.append("event=").append(event.eventId()).append('\n')
+				.append("string=").append(event.stringId()).append('\n')
+				.append("process=").append(event.processId()).append(':').append(event.processAttemptNumber()).append('\n')
+				.append("capacity-reference=").append(Double.toHexString(event.configuration().capacityReferenceAh())).append('\n')
+				.append("safe-capacity=").append(Double.toHexString(capacity.stringSafeUsableCapacityAh())).append('\n')
+				.append("all-cells-capacity=").append(Double.toHexString(capacity.allCellsEndpointAh())).append('\n')
+				.append("cell-count=").append(capacity.configuredCellCount()).append('\n');
+		for (var point : points) canonical.append(point.cellIndex()).append('|').append(point.sampleId()).append('|')
+				.append(Double.toHexString(point.milestonePercent())).append('|')
+				.append(Double.toHexString(point.dischargedAh())).append('|')
+				.append(Double.toHexString(point.cellVoltageV())).append('|')
+				.append(point.cellTemperatureC()).append('|').append(point.cellResistanceUohm()).append('|')
+				.append(point.cellSocPct()).append('|').append(point.cellSohPct()).append('|')
+				.append(point.stringVoltageV()).append('|').append(point.averageVoltageV()).append('|')
+				.append(point.quality()).append('|').append(point.cutoff()).append('\n');
+		return sha256(canonical.toString());
+	}
+
+	private record CurveSourcePoint(int cellIndex, long sampleId, double milestonePercent, double dischargedAh,
+			double cellVoltageV, Double cellTemperatureC, Integer cellResistanceUohm, Double cellSocPct,
+			Double cellSohPct, Double stringVoltageV, Double averageVoltageV, String quality,
+			double cellUsableCapacityAh, boolean cutoff) {
 	}
 
 	private record DischargeCapacitySummary(int crossedCellCount, int configuredCellCount,
@@ -2675,8 +2956,35 @@ public class CalibrationEventStore {
 			}
 		}
 		configuration = effectiveDischargeSafetyFloor(configuration, processes);
+		var referenceCurve = loadReferenceCurve(connection, eventId, null);
 		return new EventDetail(event, configuration, referenceId, blockers, missing,
-				stages, processes, List.of());
+				stages, processes, referenceCurve, List.of());
+	}
+
+	private static ReferenceCurve loadReferenceCurve(Connection connection, long eventId, Long curveVersionId)
+			throws SQLException {
+		try (var query = connection.prepareStatement("""
+			SELECT curve.id,curve.calibration_event_id,curve.string_id,curve.calibration_stage_id,
+				curve.calibration_process_id,curve.process_attempt_number,curve.curve_schema_version,
+				curve.capacity_reference_ah,curve.string_safe_usable_capacity_ah,curve.all_cells_endpoint_ah,
+				curve.cell_count,curve.point_count,curve.content_hash,curve.published_at,
+				(active.curve_version_id IS NOT NULL) AS active_baseline
+			FROM bms.calibration_curve_version curve
+			LEFT JOIN bms.calibration_active_baseline active ON active.curve_version_id=curve.id
+			WHERE curve.calibration_event_id=? AND (?::bigint IS NULL OR curve.id=?)
+			ORDER BY curve.published_at DESC,curve.id DESC LIMIT 1
+			""")) {
+			query.setLong(1, eventId);
+			if (curveVersionId == null) query.setNull(2, Types.BIGINT); else query.setLong(2, curveVersionId);
+			if (curveVersionId == null) query.setNull(3, Types.BIGINT); else query.setLong(3, curveVersionId);
+			try (var result = query.executeQuery()) {
+				if (!result.next()) return null;
+				return new ReferenceCurve(result.getLong(1), result.getLong(2), result.getObject(3, UUID.class),
+						result.getLong(4), result.getLong(5), result.getInt(6), result.getInt(7),
+						result.getDouble(8), result.getDouble(9), result.getDouble(10), result.getInt(11),
+						result.getInt(12), result.getString(13), instant(result.getTimestamp(14)), result.getBoolean(15));
+			}
+		}
 	}
 
 	private static JsonElement processRuntime(ResultSet result) throws SQLException {

@@ -87,13 +87,42 @@ public final class CalibrationEventModels {
 
 	public record EventDetail(EventSummary event, CalibrationEventConfiguration configuration,
 			Long referenceCalibrationEventId, List<String> blockers,
-			List<String> missingEvidence, List<Stage> stages, List<Process> processes, List<AllowedAction> allowedActions) {
+			List<String> missingEvidence, List<Stage> stages, List<Process> processes,
+			ReferenceCurve referenceCurve, List<AllowedAction> allowedActions) {
 		public EventDetail {
 			blockers = List.copyOf(blockers);
 			missingEvidence = List.copyOf(missingEvidence);
 			stages = List.copyOf(stages);
 			processes = List.copyOf(processes);
 			allowedActions = List.copyOf(allowedActions);
+		}
+
+		public EventDetail(EventSummary event, CalibrationEventConfiguration configuration,
+				Long referenceCalibrationEventId, List<String> blockers, List<String> missingEvidence,
+				List<Stage> stages, List<Process> processes, List<AllowedAction> allowedActions) {
+			this(event, configuration, referenceCalibrationEventId, blockers, missingEvidence, stages, processes,
+					null, allowedActions);
+		}
+	}
+
+	/** Published curve produced by this event, independently of whether it is still active. */
+	public record ReferenceCurve(long curveVersionId, long calibrationEventId, UUID stringId,
+			long calibrationStageId, long calibrationProcessId, int processAttemptNumber,
+			int curveSchemaVersion, double capacityReferenceAh, double stringSafeUsableCapacityAh,
+			double allCellsEndpointAh, int cellCount, int pointCount, String contentHash,
+			Instant publishedAt, boolean activeBaseline) {
+	}
+
+	public record CurvePoint(long curveVersionId, int cellIndex, int pointOrder, long calibrationSampleId,
+			double milestonePercent, double normalizedActualDodPercent, double dischargedAh,
+			double cellVoltageV, Double cellTemperatureC, Integer cellResistanceUohm, Double cellSocPct,
+			Double cellSohPct, Double stringVoltageV, Double averageVoltageV, String quality, boolean usable) {
+	}
+
+	public record CurvePointPage(ReferenceCurve referenceCurve, int offset, int limit, long total,
+			List<CurvePoint> points) {
+		public CurvePointPage {
+			points = List.copyOf(points);
 		}
 	}
 
