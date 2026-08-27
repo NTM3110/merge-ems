@@ -429,16 +429,16 @@ public class CalibrationEventStore {
 				}
 				validateManualProcessCompletion(process);
 				if ("CONTROLLED_DISCHARGE".equals(process.type())) {
-					var properties = process.properties() != null && process.properties().isJsonObject()
-							? process.properties().getAsJsonObject() : new JsonObject();
-					var blockers = properties.get("blockers");
-					var checkpoint = properties.get("checkpoint");
+					var runtime = process.runtime() != null && process.runtime().isJsonObject()
+							? process.runtime().getAsJsonObject() : new JsonObject();
+					var blockers = runtime.get("blockers");
+					var checkpoint = runtime.get("checkpoint");
 					boolean endpointReady = checkpoint != null && checkpoint.isJsonObject()
 							&& checkpoint.getAsJsonObject().has("endpoint")
 							&& !checkpoint.getAsJsonObject().get("endpoint").isJsonNull();
 					boolean noBlockers = blockers != null && blockers.isJsonArray() && blockers.getAsJsonArray().isEmpty();
-					if (!properties.has("recommendation")
-							|| !"READY_TO_COMPLETE".equals(properties.get("recommendation").getAsString())
+					if (!runtime.has("recommendation")
+							|| !"READY_TO_COMPLETE".equals(runtime.get("recommendation").getAsString())
 							|| !endpointReady || !noBlockers) {
 						throw new IllegalArgumentException(
 								"Controlled discharge can complete only after a valid cutoff endpoint is ready");
@@ -663,7 +663,7 @@ public class CalibrationEventStore {
 					WHERE id=? AND state='NOT_STARTED'
 					""")) {
 					for (var process : affected) {
-						var properties = process.properties().getAsJsonObject().deepCopy();
+						var properties = process.configuration().getAsJsonObject().deepCopy();
 						applyFloatStablePolicy(properties, effectiveConfiguration);
 						update.setObject(1, jsonb(properties));
 						update.setLong(2, process.id());
@@ -858,8 +858,8 @@ public class CalibrationEventStore {
 
 	private static void validateRequiredProcessProperties(CalibrationEventConfiguration configuration, Process process,
 			CalibrationEventConfiguration floatPolicy) {
-		if (process.properties() == null || !process.properties().isJsonObject()) throw incompatibleProcessRuntime();
-		var properties = process.properties().getAsJsonObject();
+		if (process.configuration() == null || !process.configuration().isJsonObject()) throw incompatibleProcessRuntime();
+		var properties = process.configuration().getAsJsonObject();
 		if (process.type().contains("VBOOST")) {
 			requireProcessProperty(properties, "boostTargetVoltageV",
 					configuration.boostVoltagePerCell() * configuration.cellCount());
@@ -881,8 +881,8 @@ public class CalibrationEventStore {
 		CalibrationEventConfiguration policy = null;
 		for (var process : detail.processes()) {
 			if (!hasFloatStablePolicy(process)) continue;
-			if (process.properties() == null || !process.properties().isJsonObject()) throw incompatibleProcessRuntime();
-			var properties = process.properties().getAsJsonObject();
+			if (process.configuration() == null || !process.configuration().isJsonObject()) throw incompatibleProcessRuntime();
+			var properties = process.configuration().getAsJsonObject();
 			try {
 				var candidate = detail.configuration().withFloatStablePolicy(
 						integerProcessProperty(properties, "floatStableDurationMinutes"),
@@ -2245,7 +2245,8 @@ public class CalibrationEventStore {
 			upsert.setTimestamp(6, measurement.currentMeasuredAt() == null ? null
 					: Timestamp.from(Instant.ofEpochMilli(measurement.currentMeasuredAt())));
 			setNullableDouble(upsert, 7, measurement.domainCurrentA());
-			Long periodicAt = periodicPersisted ? write.evaluatedAtMillis() : previousLastPeriodicAt;
+			Long periodicAt = previousLastPeriodicAt;
+			if (periodicPersisted) periodicAt = write.evaluatedAtMillis();
 			upsert.setTimestamp(8, periodicAt == null ? null : Timestamp.from(Instant.ofEpochMilli(periodicAt)));
 			upsert.setString(9, qualitySignature);
 			upsert.setObject(10, jsonb(GSON.toJsonTree(write.evaluation().checkpoint())));
@@ -2377,21 +2378,35 @@ public class CalibrationEventStore {
 		try (var query = connection.prepareStatement("""
 			SELECT process.id,process.calibration_event_id,process.calibration_stage_id,process.process_order,
 				process.process_type,process.attempt_number,process.state,process.sampling_policy,
-				process.properties,process.started_at,process.completed_at,runtime.checkpoint_data,runtime.latest_measurement,
-				runtime.blockers,runtime.recommendation
+				process.properties,process.started_at,process.completed_at,
+				runtime.calibration_process_id,runtime.snapshot_generation,runtime.snapshot_sequence,
+				runtime.last_captured_at,runtime.last_current_measured_at,runtime.last_domain_current_a,
+				runtime.last_periodic_persisted_at,runtime.quality_signature,runtime.checkpoint_data,
+				runtime.latest_measurement,runtime.blockers,runtime.recommendation,runtime.created_at,runtime.updated_at,
+				discharge.calibration_process_id,discharge.last_delta_ah,discharge.raw_used_ah,
+				discharge.official_used_ah,discharge.next_dod_milestone_percent,discharge.per_cell_state,
+				discharge.safety_state,discharge.safety_triggered_at,discharge.frozen_used_ah,
+				discharge.created_at,discharge.updated_at
 			FROM bms.calibration_process process
 			LEFT JOIN bms.calibration_process_runtime runtime
 				ON runtime.calibration_process_id=process.id AND runtime.attempt_number=process.attempt_number
+			LEFT JOIN bms.calibration_discharge_runtime discharge
+				ON discharge.calibration_process_id=process.id
+				AND discharge.attempt_number=process.attempt_number
+				AND process.process_type='CONTROLLED_DISCHARGE'
 			WHERE process.calibration_event_id=?
 			ORDER BY process.calibration_stage_id,process.process_order
 			""")) {
 			query.setLong(1, eventId);
 			try (var result = query.executeQuery()) {
 				while (result.next()) {
+					var processConfiguration = parse(result.getString(9));
+					var processRuntime = processRuntime(result);
+					var dischargeRuntime = dischargeRuntime(result);
 					processes.add(new Process(result.getLong(1), result.getLong(2), result.getLong(3), result.getInt(4),
 							result.getString(5), result.getInt(6), ProcessState.valueOf(result.getString(7)), result.getString(8),
-							processPropertiesWithRuntime(parse(result.getString(9)), result.getString(12), result.getString(13),
-									result.getString(14), result.getString(15)),
+							processConfiguration, processRuntime, dischargeRuntime,
+							processPropertiesWithRuntime(processConfiguration, processRuntime),
 							instant(result.getTimestamp(10)), instant(result.getTimestamp(11))));
 				}
 			}
@@ -2401,16 +2416,51 @@ public class CalibrationEventStore {
 				stages, processes, List.of());
 	}
 
+	private static JsonElement processRuntime(ResultSet result) throws SQLException {
+		if (result.getObject(12, Long.class) == null) return null;
+		var runtime = new JsonObject();
+		var generation = result.getObject(13, UUID.class);
+		addNullable(runtime, "snapshotGeneration", generation == null ? null : generation.toString());
+		addNullable(runtime, "snapshotSequence", result.getObject(14, Long.class));
+		addNullable(runtime, "lastCapturedAt", instant(result.getTimestamp(15)));
+		addNullable(runtime, "lastCurrentMeasuredAt", instant(result.getTimestamp(16)));
+		addNullable(runtime, "lastDomainCurrentA", number(result, 17));
+		addNullable(runtime, "lastPeriodicPersistedAt", instant(result.getTimestamp(18)));
+		addNullable(runtime, "qualitySignature", result.getString(19));
+		runtime.add("checkpoint", parse(result.getString(20)));
+		runtime.add("latestMeasurement", parse(result.getString(21)));
+		runtime.add("blockers", parse(result.getString(22)));
+		addNullable(runtime, "recommendation", result.getString(23));
+		addNullable(runtime, "createdAt", instant(result.getTimestamp(24)));
+		addNullable(runtime, "updatedAt", instant(result.getTimestamp(25)));
+		return runtime;
+	}
+
+	private static JsonElement dischargeRuntime(ResultSet result) throws SQLException {
+		if (result.getObject(26, Long.class) == null) return null;
+		var runtime = new JsonObject();
+		addNullable(runtime, "lastDeltaAh", number(result, 27));
+		addNullable(runtime, "rawUsedAh", number(result, 28));
+		addNullable(runtime, "officialUsedAh", number(result, 29));
+		addNullable(runtime, "nextDodMilestonePercent", result.getObject(30, Integer.class));
+		runtime.add("perCellState", parse(result.getString(31)));
+		addNullable(runtime, "safetyState", result.getString(32));
+		addNullable(runtime, "safetyTriggeredAt", instant(result.getTimestamp(33)));
+		addNullable(runtime, "frozenUsedAh", number(result, 34));
+		addNullable(runtime, "createdAt", instant(result.getTimestamp(35)));
+		addNullable(runtime, "updatedAt", instant(result.getTimestamp(36)));
+		return runtime;
+	}
+
 	/** Temporary API compatibility projection while clients move to runtime DTOs. */
-	private static JsonElement processPropertiesWithRuntime(JsonElement configuration, String checkpoint,
-			String latestMeasurement, String blockers, String recommendation) {
+	private static JsonElement processPropertiesWithRuntime(JsonElement configuration, JsonElement runtime) {
 		var properties = configuration != null && configuration.isJsonObject()
 				? configuration.getAsJsonObject().deepCopy() : new JsonObject();
-		if (checkpoint == null) return properties;
-		properties.add("checkpoint", parse(checkpoint));
-		properties.add("latestMeasurement", parse(latestMeasurement));
-		properties.add("blockers", parse(blockers));
-		if (recommendation != null) properties.addProperty("recommendation", recommendation);
+		if (runtime == null || !runtime.isJsonObject()) return properties;
+		var runtimeObject = runtime.getAsJsonObject();
+		for (var key : List.of("checkpoint", "latestMeasurement", "blockers", "recommendation")) {
+			if (runtimeObject.has(key)) properties.add(key, runtimeObject.get(key).deepCopy());
+		}
 		return properties;
 	}
 
@@ -2418,9 +2468,9 @@ public class CalibrationEventStore {
 			CalibrationEventConfiguration configuration, List<Process> processes) {
 		if (configuration.eventType() != CalibrationEventType.INITIAL_BASELINE) return configuration;
 		var discharge = processes.stream().filter(value -> "CONTROLLED_DISCHARGE".equals(value.type())).findFirst();
-		if (discharge.isEmpty() || discharge.get().properties() == null
-				|| !discharge.get().properties().isJsonObject()) return configuration;
-		var value = discharge.get().properties().getAsJsonObject().get("safetyFloorVoltagePerCell");
+		if (discharge.isEmpty() || discharge.get().configuration() == null
+				|| !discharge.get().configuration().isJsonObject()) return configuration;
+		var value = discharge.get().configuration().getAsJsonObject().get("safetyFloorVoltagePerCell");
 		if (value == null || value.isJsonNull() || !value.isJsonPrimitive()
 				|| !value.getAsJsonPrimitive().isNumber()) return configuration;
 		return configuration.withSafetyFloorVoltagePerCell(value.getAsDouble());

@@ -877,13 +877,20 @@ public class CalibrationSchemaPostgresTest {
 				finalMeasurement, secondEvaluation.checkpoint(), finalAt, 60);
 		assertTrue(store.persistWorkerEvaluation(worker,
 				new SampleWrite(finalMeasurement, finalEvaluation, "VALID", null, finalAt)));
+		var persistedProcess = store.get(eventId).processes().stream().filter(value -> value.id() == processId)
+				.findFirst().orElseThrow();
+		assertEquals(4, persistedProcess.runtime().getAsJsonObject().get("snapshotSequence").getAsLong());
+		assertTrue(persistedProcess.runtime().getAsJsonObject().get("updatedAt").getAsString().endsWith("Z"));
+		assertNull(persistedProcess.runtime().getAsJsonObject().get("rawUsedAh"));
+		assertTrue(persistedProcess.dischargeRuntime().isJsonObject());
+		assertTrue(persistedProcess.dischargeRuntime().getAsJsonObject().get("rawUsedAh").getAsDouble() > 0.0);
 
 		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
 			SELECT runtime.snapshot_sequence,discharge.raw_used_ah,runtime.last_periodic_persisted_at,
 				(SELECT count(*) FROM jsonb_object_keys(runtime.latest_measurement->'cells')),
 				(runtime.latest_measurement->>'stringVoltageV')::numeric,
 				(runtime.latest_measurement #>> '{cells,1,voltageV}')::numeric,
-				process.properties ? 'latestMeasurement',
+				jsonb_exists(process.properties,'latestMeasurement'),
 				(SELECT count(*) FROM bms.calibration_sample WHERE calibration_process_id=?),
 				(SELECT count(*) FROM bms.calibration_sample_reason reason JOIN bms.calibration_sample sample
 					ON sample.id=reason.calibration_sample_id WHERE sample.calibration_process_id=?)
@@ -916,6 +923,11 @@ public class CalibrationSchemaPostgresTest {
 			update.setLong(1, processId);
 			assertEquals(1, update.executeUpdate());
 		}
+		var currentAttempt = store.get(eventId).processes().stream().filter(value -> value.id() == processId)
+				.findFirst().orElseThrow();
+		assertEquals(1, currentAttempt.attemptNumber());
+		assertNull(currentAttempt.runtime());
+		assertNull(currentAttempt.dischargeRuntime());
 		var staleAt = finalAt + 2_000;
 		var staleMeasurement = dischargeMeasurement(worker, generation, 5, staleAt);
 		var staleEvaluation = monitor.evaluate(worker.configuration(), CalibrationStageType.DISCHARGE,
@@ -1373,6 +1385,8 @@ public class CalibrationSchemaPostgresTest {
 		var actor = operator(actorId);
 		var active = store.start(store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor))
 				.event().id(), 0, actor);
+		assertTrue(active.processes().stream().allMatch(value -> value.runtime() == null));
+		assertTrue(active.processes().stream().allMatch(value -> value.dischargeRuntime() == null));
 		var initialCharge = active.stages().stream()
 				.filter(value -> value.type() == CalibrationStageType.INITIAL_CHARGE).findFirst().orElseThrow();
 		var boost = active.processes().stream().filter(value -> value.calibrationStageId() == initialCharge.id()
@@ -1418,6 +1432,12 @@ public class CalibrationSchemaPostgresTest {
 				.findFirst().orElseThrow().state().name());
 		assertEquals(initialCharge.id(), afterFloat.event().currentStageId().longValue());
 		assertEquals(3, afterFloat.event().eventVersion());
+		var boostDetail = afterFloat.processes().stream().filter(value -> value.id() == boost.id()).findFirst()
+				.orElseThrow();
+		assertTrue(boostDetail.configuration().isJsonObject());
+		assertFalse(boostDetail.configuration().getAsJsonObject().has("latestMeasurement"));
+		assertEquals(201, boostDetail.runtime().getAsJsonObject().get("snapshotSequence").getAsLong());
+		assertNull(boostDetail.dischargeRuntime());
 		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
 			SELECT count(*),bool_and(NOT jsonb_exists_any(process.properties, ARRAY
 				['checkpoint','latestMeasurement','blockers','recommendation']::text[]))
@@ -1425,7 +1445,7 @@ public class CalibrationSchemaPostgresTest {
 			JOIN bms.calibration_process_runtime runtime
 				ON runtime.calibration_process_id=process.id
 				AND runtime.attempt_number=process.attempt_number
-			WHERE process.id IN (?,?) AND runtime.latest_measurement ? 'cells'
+				WHERE process.id IN (?,?) AND jsonb_exists(runtime.latest_measurement,'cells')
 			""")) {
 			query.setLong(1, boost.id());
 			query.setLong(2, initialFloat.id());

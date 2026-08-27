@@ -55,8 +55,34 @@ public final class CalibrationEventModels {
 	}
 
 	public record Process(long id, long calibrationEventId, long calibrationStageId, int order, String type,
-			int attemptNumber, ProcessState state, String samplingPolicy, JsonElement properties, Instant startedAt,
+			int attemptNumber, ProcessState state, String samplingPolicy, JsonElement configuration,
+			JsonElement runtime, JsonElement dischargeRuntime, JsonElement properties, Instant startedAt,
 			Instant completedAt) {
+		public Process {
+			// Gson trees are mutable. Keep the authoritative fields and deprecated
+			// compatibility projection independent even when a caller reuses one tree.
+			configuration = copy(configuration);
+			runtime = copy(runtime);
+			dischargeRuntime = copy(dischargeRuntime);
+			properties = copy(properties);
+		}
+
+		/** Compatibility constructor for policy/unit fixtures that have no persisted runtime. */
+		public Process(long id, long calibrationEventId, long calibrationStageId, int order, String type,
+				int attemptNumber, ProcessState state, String samplingPolicy, JsonElement configuration,
+				Instant startedAt, Instant completedAt) {
+			this(id, calibrationEventId, calibrationStageId, order, type, attemptNumber, state, samplingPolicy,
+					configuration, null, null, configuration, startedAt, completedAt);
+		}
+
+		/** One-release legacy alias; new callers use the three separated accessors. */
+		public JsonElement properties() {
+			return this.properties;
+		}
+
+		private static JsonElement copy(JsonElement value) {
+			return value == null ? null : value.deepCopy();
+		}
 	}
 
 	public record EventDetail(EventSummary event, CalibrationEventConfiguration configuration,

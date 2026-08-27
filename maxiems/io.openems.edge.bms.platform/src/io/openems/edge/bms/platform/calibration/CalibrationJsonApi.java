@@ -343,6 +343,11 @@ public class CalibrationJsonApi implements JsonApi {
 		json.addProperty("attemptNumber", value.attemptNumber());
 		json.addProperty("state", value.state().name());
 		json.addProperty("samplingPolicy", value.samplingPolicy());
+		json.add("configuration", copyOrNull(value.configuration()));
+		json.add("runtime", copyOrNull(value.runtime()));
+		json.add("dischargeRuntime", copyOrNull(value.dischargeRuntime()));
+		// Deprecated one-release compatibility envelope. New clients must use the
+		// three authoritative fields above.
 		json.add("properties", copyOrNull(value.properties()));
 		add(json, "startedAt", value.startedAt());
 		add(json, "completedAt", value.completedAt());

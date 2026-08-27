@@ -38,6 +38,8 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeletedEv
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventStatus;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventSummary;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Process;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ProcessState;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Sample;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Stage;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.StageState;
@@ -382,6 +384,48 @@ public class CalibrationJsonApiTest {
 		assertFalse(action.get("enabled").getAsBoolean());
 		assertEquals("CURRENT_STALE", action.get("disabledReason").getAsString());
 		assertTrue(action.get("requiresAcknowledgement").getAsBoolean());
+	}
+
+	@Test
+	public void processDetailSeparatesConfigurationCommonRuntimeAndDischargeRuntime() {
+		var base = detail(configuration());
+		var processConfiguration = new JsonObject();
+		processConfiguration.addProperty("safetyFloorVoltagePerCell", 1.75);
+		var runtime = new JsonObject();
+		runtime.addProperty("snapshotSequence", 412);
+		runtime.add("blockers", new JsonArray());
+		var dischargeRuntime = new JsonObject();
+		dischargeRuntime.addProperty("rawUsedAh", 18.75);
+		var legacy = processConfiguration.deepCopy();
+		legacy.addProperty("snapshotSequence", 412);
+		var process = new Process(17, 42, 7, 0, "CONTROLLED_DISCHARGE", 2, ProcessState.ACTIVE,
+				"CONTINUOUS", processConfiguration, runtime, dischargeRuntime, legacy,
+				Instant.parse("2026-08-13T10:00:00Z"), null);
+		// The deprecated compatibility tree must never alias an authoritative tree.
+		process.properties().getAsJsonObject().addProperty("safetyFloorVoltagePerCell", 1.70);
+		assertEquals(1.75, process.configuration().getAsJsonObject().get("safetyFloorVoltagePerCell").getAsDouble(), 0.0);
+		var withProcess = new EventDetail(base.event(), base.configuration(), base.referenceCalibrationEventId(),
+				base.blockers(), base.missingEvidence(), base.stages(), List.of(process), base.allowedActions());
+
+		var json = CalibrationJsonApi.detail(withProcess).getAsJsonArray("processes").get(0).getAsJsonObject();
+		assertEquals(1.75, json.getAsJsonObject("configuration").get("safetyFloorVoltagePerCell").getAsDouble(), 0.0);
+		assertEquals(412, json.getAsJsonObject("runtime").get("snapshotSequence").getAsLong());
+		assertEquals(18.75, json.getAsJsonObject("dischargeRuntime").get("rawUsedAh").getAsDouble(), 0.0);
+		assertEquals(412, json.getAsJsonObject("properties").get("snapshotSequence").getAsLong());
+	}
+
+	@Test
+	public void processDetailUsesJsonNullForAbsentRuntimeExtensions() {
+		var base = detail(configuration());
+		var process = new Process(17, 42, 7, 0, "BOOST_CHARGE_TO_VBOOST", 0, ProcessState.NOT_STARTED,
+				"FINAL_SNAPSHOT", new JsonObject(), null, null);
+		var withProcess = new EventDetail(base.event(), base.configuration(), base.referenceCalibrationEventId(),
+				base.blockers(), base.missingEvidence(), base.stages(), List.of(process), base.allowedActions());
+
+		var json = CalibrationJsonApi.detail(withProcess).getAsJsonArray("processes").get(0).getAsJsonObject();
+		assertTrue(json.get("runtime").isJsonNull());
+		assertTrue(json.get("dischargeRuntime").isJsonNull());
+		assertTrue(json.get("configuration").isJsonObject());
 	}
 
 	@Test
