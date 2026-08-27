@@ -17,6 +17,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CreateCom
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSamplingCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeletedEvent;
@@ -86,7 +87,7 @@ public class CalibrationEventService {
 				CalibrationEventConfiguration.DEFAULT_FLOAT_STABLE_DURATION_MINUTES,
 				CalibrationEventConfiguration.DEFAULT_FLOAT_VOLTAGE_TOLERANCE_V,
 				CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MIN_A,
-				CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MAX_A, null);
+				CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MAX_A, null, null);
 	}
 
 	public EventDetail create(int stringIndex, CalibrationEventType eventType,
@@ -96,6 +97,20 @@ public class CalibrationEventService {
 			CalibrationEventConfiguration.DischargeEndpointMode endpointMode, Double targetDodPercent,
 			Long referenceEventId, AuthenticatedPrincipal principal, int floatStableDurationMinutes,
 			double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA, Double chargeCurrentLimitA)
+			throws SQLException {
+		return create(stringIndex, eventType, currentDirection, floatCoefficient, boostCoefficient, dischargeMethod,
+				endpointMode, targetDodPercent, referenceEventId, principal, floatStableDurationMinutes,
+				floatVoltageToleranceV, floatCurrentMinA, floatCurrentMaxA, chargeCurrentLimitA, null);
+	}
+
+	public EventDetail create(int stringIndex, CalibrationEventType eventType,
+			io.openems.edge.bms.platform.discharge.DischargeCurrentDirection currentDirection,
+			double floatCoefficient, double boostCoefficient,
+			CalibrationEventConfiguration.DischargeMethod dischargeMethod,
+			CalibrationEventConfiguration.DischargeEndpointMode endpointMode, Double targetDodPercent,
+			Long referenceEventId, AuthenticatedPrincipal principal, int floatStableDurationMinutes,
+			double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA, Double chargeCurrentLimitA,
+			Double safetyFloorVoltagePerCell)
 			throws SQLException {
 		requireOperator(principal);
 		this.strings.reconcile();
@@ -113,7 +128,10 @@ public class CalibrationEventService {
 				CalibrationEventConfiguration.DISCHARGE_VOLTAGE_FLOOR_POLICY, floatStableDurationMinutes,
 				floatVoltageToleranceV, floatCurrentMinA, floatCurrentMaxA,
 				chargeCurrentLimitA == null ? CalibrationEventConfiguration.defaultChargeCurrentLimitA(definition.capacityAh())
-						: chargeCurrentLimitA);
+						: chargeCurrentLimitA,
+				safetyFloorVoltagePerCell == null
+						? CalibrationEventConfiguration.defaultSafetyFloorVoltagePerCell(definition.cutoffVoltage())
+						: safetyFloorVoltagePerCell);
 		return createFromSynchronizedString(new CreateCommand(definition.id(), configuration, referenceEventId,
 				principal));
 	}
@@ -174,6 +192,12 @@ public class CalibrationEventService {
 			AuthenticatedPrincipal principal) throws SQLException {
 		requireOperator(principal);
 		return withActions(this.store.configureDischargeSampling(command, principal));
+	}
+
+	public EventDetail configureDischargeSafetyFloor(ConfigureDischargeSafetyFloorCommand command,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.configureDischargeSafetyFloor(command, principal));
 	}
 
 	public EventDetail configureFloatStablePolicy(ConfigureFloatStablePolicyCommand command,

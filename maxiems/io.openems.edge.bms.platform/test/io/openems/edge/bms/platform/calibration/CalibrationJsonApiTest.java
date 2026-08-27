@@ -173,12 +173,25 @@ public class CalibrationJsonApiTest {
 		assertEquals(60, command.configuration().snapshotFreshnessSeconds());
 		assertEquals(1, command.configuration().mappingVersion());
 		assertEquals(37.5, command.configuration().chargeCurrentLimitA());
+		assertEquals(1.75, command.configuration().safetyFloorVoltagePerCell(), 0.000001);
 		assertEquals(CalibrationEventConfiguration.DISCHARGE_VOLTAGE_FLOOR_POLICY,
 				command.configuration().dischargeVoltageFloorPolicy());
 		assertFalse(result.has("supervisor"));
 		assertFalse(result.has("workOrder"));
 		assertEquals(110, result.getAsJsonObject("configuration").get("cellCount").getAsInt());
 		assertEquals(37.5, result.getAsJsonObject("configuration").get("chargeCurrentLimitA").getAsDouble());
+		assertEquals(1.75,
+				result.getAsJsonObject("configuration").get("safetyFloorVoltagePerCell").getAsDouble(), 0.000001);
+
+		var configured = createParams();
+		configured.addProperty("safetyFloorVoltagePerCell", 1.70);
+		invoke(api, CalibrationJsonApi.CREATE, configured);
+		assertEquals(1.70, service.command.configuration().safetyFloorVoltagePerCell(), 0.000001);
+
+		var invalidSafetyFloor = createParams();
+		invalidSafetyFloor.addProperty("safetyFloorVoltagePerCell", 1.85);
+		assertRouteFailure(api, invalidSafetyFloor,
+				"safetyFloorVoltagePerCell must be strictly below cutoffVoltagePerCell");
 	}
 
 	@Test
@@ -302,6 +315,20 @@ public class CalibrationJsonApiTest {
 		sampling.addProperty("dischargeSamplingIntervalMinutes", 0);
 		assertThrows(IllegalArgumentException.class,
 				() -> CalibrationJsonApi.configureDischargeSamplingCommand(sampling));
+
+		var safetyFloor = new JsonObject();
+		safetyFloor.addProperty("calibrationEventId", 42);
+		safetyFloor.addProperty("calibrationStageId", 7);
+		safetyFloor.addProperty("expectedEventVersion", 12);
+		safetyFloor.addProperty("safetyFloorVoltagePerCell", 1.75);
+		var safetyFloorCommand = CalibrationJsonApi.configureDischargeSafetyFloorCommand(safetyFloor);
+		assertEquals(42, safetyFloorCommand.calibrationEventId());
+		assertEquals(7, safetyFloorCommand.calibrationStageId());
+		assertEquals(12, safetyFloorCommand.expectedEventVersion());
+		assertEquals(1.75, safetyFloorCommand.safetyFloorVoltagePerCell(), 0.000001);
+		safetyFloor.addProperty("safetyFloorVoltagePerCell", 0);
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationJsonApi.configureDischargeSafetyFloorCommand(safetyFloor));
 
 		var timeScale = new JsonObject();
 		timeScale.addProperty("calibrationEventId", 42);

@@ -112,6 +112,11 @@ public final class CalibrationEventModels {
 			long expectedEventVersion, int dischargeSamplingIntervalMinutes) {
 	}
 
+	/** Versioned safety floor selected before controlled discharge starts. */
+	public record ConfigureDischargeSafetyFloorCommand(long calibrationEventId, long calibrationStageId,
+			long expectedEventVersion, double safetyFloorVoltagePerCell) {
+	}
+
 	/**
 	 * Versioned Float-window policy selected before Initial Baseline charge starts.
 	 * The equipment configuration remains immutable; this policy is persisted on

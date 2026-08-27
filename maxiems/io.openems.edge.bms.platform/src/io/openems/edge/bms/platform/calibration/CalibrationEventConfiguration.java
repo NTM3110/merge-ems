@@ -15,7 +15,7 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 		double periodicFloatCurrentLimitA, double floatOvercurrentReferenceA,
 		String dischargeVoltageFloorPolicy, int floatStableDurationMinutes,
 		double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA,
-		double chargeCurrentLimitA) {
+		double chargeCurrentLimitA, double safetyFloorVoltagePerCell) {
 
 	public static final long CURRENT_MAPPING_VERSION = 1L;
 	public static final double DEFAULT_FLOAT_TEMPERATURE_COEFFICIENT_MV_PER_CELL_C = -3.3;
@@ -39,6 +39,8 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 	public static final double LEGACY_FLOAT_CURRENT_MAX_A = 0.2;
 	/** Default charger safety limit: 20% of the string rated capacity. */
 	public static final double DEFAULT_CHARGE_CURRENT_LIMIT_CAPACITY_FRACTION = 0.20;
+	/** Default safety margin below the configured discharge cutoff. */
+	public static final double DEFAULT_SAFETY_FLOOR_MARGIN_V = 0.10;
 
 	public CalibrationEventConfiguration {
 		Objects.requireNonNull(eventType, "eventType");
@@ -84,6 +86,10 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 			throw new IllegalArgumentException("floatCurrentMinA must not exceed floatCurrentMaxA");
 		}
 		requirePositive(chargeCurrentLimitA, "chargeCurrentLimitA");
+		requirePositive(safetyFloorVoltagePerCell, "safetyFloorVoltagePerCell");
+		if (safetyFloorVoltagePerCell >= cutoffVoltagePerCell) {
+			throw new IllegalArgumentException("safetyFloorVoltagePerCell must be strictly below cutoffVoltagePerCell");
+		}
 
 		switch (eventType) {
 		case INITIAL_BASELINE -> {
@@ -115,6 +121,27 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 			}
 		}
 		}
+	}
+
+	/** Compatibility constructor for callers predating the discharge safety floor. */
+	public CalibrationEventConfiguration(CalibrationEventType eventType, String stringKey, int cellCount,
+			double ratedCapacityAh, double capacityReferenceAh, Double referenceBaselineAh, double cutoffVoltagePerCell,
+			double floatVoltagePerCell, double boostVoltagePerCell, DischargeCurrentDirection currentDirection,
+			long mappingVersion, double floatTemperatureCoefficientMvPerCellC,
+			double boostTemperatureCoefficientMvPerCellC, double currentDeadbandA,
+			int sampleIntervalSeconds, int snapshotFreshnessSeconds, DischargeMethod dischargeMethod,
+			DischargeEndpointMode dischargeEndpointMode, Double targetDodPercent, double initialFloatCurrentLimitA,
+			double periodicFloatCurrentLimitA, double floatOvercurrentReferenceA,
+			String dischargeVoltageFloorPolicy, int floatStableDurationMinutes,
+			double floatVoltageToleranceV, double floatCurrentMinA, double floatCurrentMaxA,
+			double chargeCurrentLimitA) {
+		this(eventType, stringKey, cellCount, ratedCapacityAh, capacityReferenceAh, referenceBaselineAh,
+				cutoffVoltagePerCell, floatVoltagePerCell, boostVoltagePerCell, currentDirection, mappingVersion,
+				floatTemperatureCoefficientMvPerCellC, boostTemperatureCoefficientMvPerCellC, currentDeadbandA,
+				sampleIntervalSeconds, snapshotFreshnessSeconds, dischargeMethod, dischargeEndpointMode, targetDodPercent,
+				initialFloatCurrentLimitA, periodicFloatCurrentLimitA, floatOvercurrentReferenceA,
+				dischargeVoltageFloorPolicy, floatStableDurationMinutes, floatVoltageToleranceV, floatCurrentMinA,
+				floatCurrentMaxA, chargeCurrentLimitA, defaultSafetyFloorVoltagePerCell(cutoffVoltagePerCell));
 	}
 
 	/** Compatibility constructor for callers predating the charger safety limit. */
@@ -161,6 +188,15 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 		return ratedCapacityAh * DEFAULT_CHARGE_CURRENT_LIMIT_CAPACITY_FRACTION;
 	}
 
+	public static double defaultSafetyFloorVoltagePerCell(double cutoffVoltagePerCell) {
+		requirePositive(cutoffVoltagePerCell, "cutoffVoltagePerCell");
+		var value = cutoffVoltagePerCell - DEFAULT_SAFETY_FLOOR_MARGIN_V;
+		if (value <= 0) {
+			throw new IllegalArgumentException("cutoffVoltagePerCell must exceed the default safety margin");
+		}
+		return value;
+	}
+
 	public double floatCurrentLimitA() {
 		return this.eventType == CalibrationEventType.INITIAL_BASELINE ? this.initialFloatCurrentLimitA
 				: this.periodicFloatCurrentLimitA;
@@ -176,7 +212,21 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 				this.currentDeadbandA, this.sampleIntervalSeconds, this.snapshotFreshnessSeconds, this.dischargeMethod,
 				this.dischargeEndpointMode, this.targetDodPercent, this.initialFloatCurrentLimitA,
 				this.periodicFloatCurrentLimitA, this.floatOvercurrentReferenceA, this.dischargeVoltageFloorPolicy,
-				durationMinutes, voltageToleranceV, currentMinA, currentMaxA, this.chargeCurrentLimitA);
+				durationMinutes, voltageToleranceV, currentMinA, currentMaxA, this.chargeCurrentLimitA,
+				this.safetyFloorVoltagePerCell);
+	}
+
+	/** Returns an event-equivalent configuration with a pre-discharge safety floor. */
+	public CalibrationEventConfiguration withSafetyFloorVoltagePerCell(double value) {
+		return new CalibrationEventConfiguration(this.eventType, this.stringKey, this.cellCount, this.ratedCapacityAh,
+				this.capacityReferenceAh, this.referenceBaselineAh, this.cutoffVoltagePerCell, this.floatVoltagePerCell,
+				this.boostVoltagePerCell, this.currentDirection, this.mappingVersion,
+				this.floatTemperatureCoefficientMvPerCellC, this.boostTemperatureCoefficientMvPerCellC,
+				this.currentDeadbandA, this.sampleIntervalSeconds, this.snapshotFreshnessSeconds, this.dischargeMethod,
+				this.dischargeEndpointMode, this.targetDodPercent, this.initialFloatCurrentLimitA,
+				this.periodicFloatCurrentLimitA, this.floatOvercurrentReferenceA, this.dischargeVoltageFloorPolicy,
+				this.floatStableDurationMinutes, this.floatVoltageToleranceV, this.floatCurrentMinA,
+				this.floatCurrentMaxA, this.chargeCurrentLimitA, value);
 	}
 
 	private static void requireText(String value, String name) {

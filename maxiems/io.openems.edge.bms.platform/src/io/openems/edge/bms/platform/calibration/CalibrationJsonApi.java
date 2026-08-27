@@ -28,6 +28,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CellSampl
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSamplingCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
@@ -60,6 +61,7 @@ public class CalibrationJsonApi implements JsonApi {
 	public static final String COMPLETE_PROCESS = "bms.calibration.completeProcess";
 	public static final String CONFIGURE_DEMO_TIME_SCALE = "bms.calibration.configureDemoTimeScale";
 	public static final String CONFIGURE_DISCHARGE_SAMPLING = "bms.calibration.configureDischargeSampling";
+	public static final String CONFIGURE_DISCHARGE_SAFETY_FLOOR = "bms.calibration.configureDischargeSafetyFloor";
 	public static final String CONFIGURE_FLOAT_STABLE_POLICY = "bms.calibration.configureFloatStablePolicy";
 	public static final String APPEND_EVIDENCE = "bms.calibration.appendEvidence";
 	public static final String EXECUTE_STAGE_ACTION = "bms.calibration.executeStageAction";
@@ -140,6 +142,12 @@ public class CalibrationJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
 					detail(this.service.configureDischargeSampling(configureDischargeSamplingCommand(params), principal)));
 		});
+		builder.handleRequest(CONFIGURE_DISCHARGE_SAFETY_FLOOR, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(
+					this.service.configureDischargeSafetyFloor(configureDischargeSafetyFloorCommand(params), principal)));
+		});
 		builder.handleRequest(CONFIGURE_FLOAT_STABLE_POLICY, call -> {
 			var params = call.getRequest().getParams();
 			var principal = authenticate(params);
@@ -189,8 +197,10 @@ public class CalibrationJsonApi implements JsonApi {
 		var endpointMode = nullableEnum(params, "dischargeEndpointMode", DischargeEndpointMode.class);
 		var targetDod = optionalNumber(params, "targetDodPercent");
 		var chargeCurrentLimitA = optionalNumber(params, "chargeCurrentLimitA");
+		var safetyFloorVoltagePerCell = optionalNumber(params, "safetyFloorVoltagePerCell");
 		if (eventType == CalibrationEventType.MONTHLY_INSPECTION) {
-			if (dischargeMethod != null || endpointMode != null || targetDod != null || chargeCurrentLimitA != null) {
+			if (dischargeMethod != null || endpointMode != null || targetDod != null || chargeCurrentLimitA != null
+					|| safetyFloorVoltagePerCell != null) {
 				throw new IllegalArgumentException("Inspection events must omit discharge plan fields");
 			}
 		} else {
@@ -198,6 +208,9 @@ public class CalibrationJsonApi implements JsonApi {
 			if (endpointMode == null) throw new IllegalArgumentException("Missing dischargeEndpointMode");
 			if (eventType != CalibrationEventType.INITIAL_BASELINE && chargeCurrentLimitA != null) {
 				throw new IllegalArgumentException("chargeCurrentLimitA is supported only for Initial Baseline");
+			}
+			if (eventType != CalibrationEventType.INITIAL_BASELINE && safetyFloorVoltagePerCell != null) {
+				throw new IllegalArgumentException("safetyFloorVoltagePerCell is supported only for Initial Baseline");
 			}
 		}
 		return this.service.create(requiredInt(params, "stringIndex"), eventType,
@@ -213,7 +226,7 @@ public class CalibrationJsonApi implements JsonApi {
 						CalibrationEventConfiguration.DEFAULT_FLOAT_VOLTAGE_TOLERANCE_V),
 				number(params, "floatCurrentMinA", CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MIN_A),
 				number(params, "floatCurrentMaxA", CalibrationEventConfiguration.DEFAULT_FLOAT_CURRENT_MAX_A),
-				chargeCurrentLimitA);
+				chargeCurrentLimitA, safetyFloorVoltagePerCell);
 	}
 
 	static DeleteDraftCommand deleteDraftCommand(JsonObject params) {
@@ -274,6 +287,12 @@ public class CalibrationJsonApi implements JsonApi {
 		return new ConfigureDischargeSamplingCommand(requiredLong(params, "calibrationEventId"),
 				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
 				requiredPositiveInt(params, "dischargeSamplingIntervalMinutes"));
+	}
+
+	static ConfigureDischargeSafetyFloorCommand configureDischargeSafetyFloorCommand(JsonObject params) {
+		return new ConfigureDischargeSafetyFloorCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
+				requiredPositiveNumber(params, "safetyFloorVoltagePerCell"));
 	}
 
 	static ConfigureFloatStablePolicyCommand configureFloatStablePolicyCommand(JsonObject params) {
@@ -359,6 +378,7 @@ public class CalibrationJsonApi implements JsonApi {
 		json.addProperty("capacityReferenceAh", value.capacityReferenceAh());
 		add(json, "referenceBaselineAh", value.referenceBaselineAh());
 		json.addProperty("cutoffVoltagePerCell", value.cutoffVoltagePerCell());
+		json.addProperty("safetyFloorVoltagePerCell", value.safetyFloorVoltagePerCell());
 		json.addProperty("floatVoltagePerCell", value.floatVoltagePerCell());
 		json.addProperty("boostVoltagePerCell", value.boostVoltagePerCell());
 		json.addProperty("currentDirection", value.currentDirection().name());

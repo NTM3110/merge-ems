@@ -50,6 +50,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CellSampl
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteProcessCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSamplingCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.Process;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ProcessState;
@@ -573,6 +574,63 @@ public class CalibrationEventStore {
 	}
 
 	/**
+	 * Stores the operator-selected safety floor on the controlled-discharge
+	 * process. The immutable event snapshot keeps its creation-time default; event
+	 * detail overlays this audited process policy until the process starts.
+	 */
+	public EventDetail configureDischargeSafetyFloor(ConfigureDischargeSafetyFloorCommand command,
+			AuthenticatedPrincipal actor) throws SQLException {
+		try (var connection = this.database.getConnection()) {
+			return transaction(connection, c -> {
+				var detail = loadDetail(c, command.calibrationEventId(), true);
+				CalibrationCommandValidator.requireVersion(detail, command.expectedEventVersion());
+				var stage = requireCurrentStage(detail, command.calibrationStageId());
+				if (detail.event().eventType() != CalibrationEventType.INITIAL_BASELINE
+						|| detail.event().closedAt() != null || stage.type() != CalibrationStageType.WAITING_FOR_LOAD
+						|| stage.state() != StageState.ACTIVE) {
+					throw new IllegalArgumentException(
+							"Discharge safety floor may be configured only on active Waiting for Load");
+				}
+				var effective = detail.configuration()
+						.withSafetyFloorVoltagePerCell(command.safetyFloorVoltagePerCell());
+				var discharge = detail.processes().stream()
+						.filter(value -> "CONTROLLED_DISCHARGE".equals(value.type()))
+						.findFirst().orElseThrow(() -> new IllegalArgumentException("Controlled discharge process was not found"));
+				if (discharge.state() != ProcessState.NOT_STARTED || discharge.startedAt() != null) {
+					throw new IllegalArgumentException("Discharge safety floor is immutable after controlled discharge starts");
+				}
+				try (var update = c.prepareStatement("""
+					UPDATE bms.calibration_process
+					SET properties=jsonb_set(properties,'{safetyFloorVoltagePerCell}',to_jsonb(?::double precision),true),
+						updated_at=now()
+					WHERE id=? AND state='NOT_STARTED' AND started_at IS NULL
+					""")) {
+					update.setDouble(1, effective.safetyFloorVoltagePerCell());
+					update.setLong(2, discharge.id());
+					if (update.executeUpdate() != 1) {
+						throw new IllegalStateException("Calibration process was changed concurrently");
+					}
+				}
+				long version = detail.event().eventVersion() + 1;
+				try (var update = c.prepareStatement(
+						"UPDATE bms.calibration_event SET event_version=?,updated_at=now() WHERE id=?")) {
+					update.setLong(1, version);
+					update.setLong(2, detail.event().id());
+					if (update.executeUpdate() != 1) {
+						throw new IllegalStateException("Calibration event was changed concurrently");
+					}
+				}
+				var audit = new JsonObject();
+				audit.addProperty("safetyFloorVoltagePerCell", effective.safetyFloorVoltagePerCell());
+				audit.addProperty("cutoffVoltagePerCell", effective.cutoffVoltagePerCell());
+				appendTransition(c, detail.event().id(), stage.id(), stage.state().name(), stage.state().name(),
+						"CONFIGURE_DISCHARGE_SAFETY_FLOOR", null, actor, version, 0, audit);
+				return loadDetail(c, detail.event().id(), false);
+			});
+		}
+	}
+
+	/**
 	 * Persists the operator-selected Float observation policy before Stage 2 begins.
 	 * The immutable equipment snapshot is intentionally not rewritten: the exact
 	 * policy lives with each affected process and is recorded in the transition audit.
@@ -727,6 +785,7 @@ public class CalibrationEventStore {
 		if ("CONTROLLED_DISCHARGE".equals(processType)) {
 			properties.addProperty(CalibrationDischargeSampling.CALIBRATION_MINUTES_PROPERTY,
 					CalibrationDischargeSampling.DEFAULT_CALIBRATION_MINUTES);
+			properties.addProperty("safetyFloorVoltagePerCell", configuration.safetyFloorVoltagePerCell());
 		}
 		return properties;
 	}
@@ -2322,8 +2381,21 @@ public class CalibrationEventStore {
 				}
 			}
 		}
+		configuration = effectiveDischargeSafetyFloor(configuration, processes);
 		return new EventDetail(event, configuration, referenceId, blockers, missing,
 				stages, processes, List.of());
+	}
+
+	private static CalibrationEventConfiguration effectiveDischargeSafetyFloor(
+			CalibrationEventConfiguration configuration, List<Process> processes) {
+		if (configuration.eventType() != CalibrationEventType.INITIAL_BASELINE) return configuration;
+		var discharge = processes.stream().filter(value -> "CONTROLLED_DISCHARGE".equals(value.type())).findFirst();
+		if (discharge.isEmpty() || discharge.get().properties() == null
+				|| !discharge.get().properties().isJsonObject()) return configuration;
+		var value = discharge.get().properties().getAsJsonObject().get("safetyFloorVoltagePerCell");
+		if (value == null || value.isJsonNull() || !value.isJsonPrimitive()
+				|| !value.getAsJsonPrimitive().isNumber()) return configuration;
+		return configuration.withSafetyFloorVoltagePerCell(value.getAsDouble());
 	}
 
 	private static boolean isOpenForRedo(EventStatus status) {
@@ -2533,6 +2605,10 @@ public class CalibrationEventStore {
 			value.addProperty("chargeCurrentLimitA", CalibrationEventConfiguration
 					.defaultChargeCurrentLimitA(value.get("ratedCapacityAh").getAsDouble()));
 		}
+		if (!value.has("safetyFloorVoltagePerCell") || value.get("safetyFloorVoltagePerCell").isJsonNull()) {
+			value.addProperty("safetyFloorVoltagePerCell", CalibrationEventConfiguration
+					.defaultSafetyFloorVoltagePerCell(value.get("cutoffVoltagePerCell").getAsDouble()));
+		}
 		return GSON.fromJson(value, CalibrationEventConfiguration.class);
 	}
 
@@ -2552,7 +2628,7 @@ public class CalibrationEventStore {
 				value.targetDodPercent(), value.initialFloatCurrentLimitA(), value.periodicFloatCurrentLimitA(),
 				value.floatOvercurrentReferenceA(), value.dischargeVoltageFloorPolicy(), value.floatStableDurationMinutes(),
 				value.floatVoltageToleranceV(), value.floatCurrentMinA(), value.floatCurrentMaxA(),
-				value.chargeCurrentLimitA());
+				value.chargeCurrentLimitA(), value.safetyFloorVoltagePerCell());
 	}
 
 	private static JsonElement stageProperties(CalibrationStageEvaluation<?> evaluation) {

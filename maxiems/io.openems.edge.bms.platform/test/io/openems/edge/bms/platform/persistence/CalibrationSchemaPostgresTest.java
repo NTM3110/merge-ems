@@ -38,6 +38,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ActionInt
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.AllowedAction;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CreateCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ExecuteActionCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ManualEvidenceCommand;
@@ -1105,6 +1106,46 @@ public class CalibrationSchemaPostgresTest {
 		assertThrows(CalibrationConflictException.class, () -> store.start(draft.event().id(), 0, actor));
 		assertEquals(10, store.get(draft.event().id()).stages().size());
 		assertEquals(7, store.get(draft.event().id()).processes().size());
+	}
+
+	@Test
+	public void dischargeSafetyFloorIsVersionedAuditedAndImmutableAfterProcessStart() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) {
+			seed(connection, actorId, stringId);
+		}
+		var store = store();
+		var actor = operator(actorId);
+		var active = store.start(store.create(new CreateCommand(stringId, baselineConfiguration(), null, actor))
+				.event().id(), 0, actor);
+		var waitingForLoad = active.stages().stream()
+				.filter(value -> value.type() == CalibrationStageType.WAITING_FOR_LOAD).findFirst().orElseThrow();
+		var discharge = active.processes().stream()
+				.filter(value -> "CONTROLLED_DISCHARGE".equals(value.type())).findFirst().orElseThrow();
+		activateStage(active.event().id(), waitingForLoad.id());
+
+		var configured = store.configureDischargeSafetyFloor(new ConfigureDischargeSafetyFloorCommand(
+				active.event().id(), waitingForLoad.id(), active.event().eventVersion(), 1.65), actor);
+		assertEquals(2, configured.event().eventVersion());
+		assertEquals(1.65, configured.configuration().safetyFloorVoltagePerCell(), 0.000001);
+		assertEquals(1.65, configured.processes().stream().filter(value -> value.id() == discharge.id())
+				.findFirst().orElseThrow().properties().getAsJsonObject()
+				.get("safetyFloorVoltagePerCell").getAsDouble(), 0.000001);
+		var transition = store.history(active.event().id()).transitions().get(1);
+		assertEquals("CONFIGURE_DISCHARGE_SAFETY_FLOOR", transition.action());
+		assertEquals(1.65, transition.evidence().getAsJsonObject()
+				.get("safetyFloorVoltagePerCell").getAsDouble(), 0.000001);
+
+		try (var connection = this.dataSource.getConnection(); var update = connection.prepareStatement("""
+			UPDATE bms.calibration_process SET state='ACTIVE',started_at=now() WHERE id=?
+			""")) {
+			update.setLong(1, discharge.id());
+			assertEquals(1, update.executeUpdate());
+		}
+		assertThrows(IllegalArgumentException.class, () -> store.configureDischargeSafetyFloor(
+				new ConfigureDischargeSafetyFloorCommand(active.event().id(), waitingForLoad.id(), 2, 1.60), actor));
+		assertEquals(1.65, store.get(active.event().id()).configuration().safetyFloorVoltagePerCell(), 0.000001);
 	}
 
 	@Test

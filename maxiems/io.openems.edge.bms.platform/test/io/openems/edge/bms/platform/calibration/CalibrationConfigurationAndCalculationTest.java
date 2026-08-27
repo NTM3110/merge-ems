@@ -6,6 +6,9 @@ import static org.junit.Assert.assertThrows;
 
 import org.junit.Test;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonParser;
+
 import io.openems.edge.bms.core.calculation.CapacityTemperatureFactor;
 import io.openems.edge.bms.platform.calibration.CalibrationCalculations.FloatCurrentResult;
 import io.openems.edge.bms.platform.calibration.CalibrationEventConfiguration.DischargeEndpointMode;
@@ -56,6 +59,28 @@ public class CalibrationConfigurationAndCalculationTest {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		assertEquals(0.0, configuration.floatCurrentMinA(), 0.000001);
 		assertEquals(0.1, configuration.floatCurrentMaxA(), 0.000001);
+	}
+
+	@Test
+	public void defaultsAndValidatesDischargeSafetyFloor() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		assertEquals(1.75, configuration.safetyFloorVoltagePerCell(), 0.000001);
+		assertEquals(1.70, configuration.withSafetyFloorVoltagePerCell(1.70).safetyFloorVoltagePerCell(), 0.000001);
+		assertThrows(IllegalArgumentException.class,
+				() -> configuration.withSafetyFloorVoltagePerCell(configuration.cutoffVoltagePerCell()));
+		assertThrows(IllegalArgumentException.class,
+				() -> configuration.withSafetyFloorVoltagePerCell(Double.NaN));
+		assertThrows(IllegalArgumentException.class,
+				() -> configuration.withSafetyFloorVoltagePerCell(0));
+	}
+
+	@Test
+	public void persistedConfigurationWithoutSafetyFloorUsesLegacyDefault() {
+		var original = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var json = JsonParser.parseString(new Gson().toJson(original)).getAsJsonObject();
+		json.remove("safetyFloorVoltagePerCell");
+		var restored = CalibrationEventStore.configuration(json.toString());
+		assertEquals(1.75, restored.safetyFloorVoltagePerCell(), 0.000001);
 	}
 
 	@Test
