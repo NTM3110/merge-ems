@@ -110,6 +110,11 @@ public class CalibrationSchemaPostgresTest {
 			assertTrue(hasColumn(connection, "calibration_process_runtime", "checkpoint_data"));
 			assertTrue(hasColumn(connection, "calibration_process_runtime", "latest_measurement"));
 			assertTrue(hasColumn(connection, "calibration_process_runtime", "last_periodic_persisted_at"));
+			assertTrue(hasColumn(connection, "calibration_process_runtime", "blockers"));
+			assertTrue(hasColumn(connection, "calibration_process_runtime", "recommendation"));
+			assertFalse(hasColumn(connection, "calibration_process_runtime", "raw_used_ah"));
+			assertTrue(hasColumn(connection, "calibration_discharge_runtime", "raw_used_ah"));
+			assertTrue(hasColumn(connection, "calibration_discharge_runtime", "per_cell_state"));
 			assertTrue(hasColumn(connection, "calibration_cell_cutoff_crossing", "cell_usable_capacity_ah"));
 			assertTrue(hasColumn(connection, "calibration_curve_version", "string_safe_usable_capacity_ah"));
 			assertTrue(hasColumn(connection, "calibration_curve_point", "normalized_actual_dod_percent"));
@@ -120,6 +125,142 @@ public class CalibrationSchemaPostgresTest {
 			assertTrue(hasColumn(connection, "calibration_transition", "actor_name"));
 			assertTrue(hasColumn(connection, "calibration_manual_evidence", "actor_name"));
 			assertTrue(!hasColumn(connection, "calibration_event", "supervisor"));
+		}
+	}
+
+	@Test
+	public void processRuntimeSchemaSeparatesOneDischargeExtensionPerAttempt() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection()) {
+			seed(connection, actorId, stringId);
+			long eventId = insertDraft(connection, actorId, stringId);
+			long stageId = insertStage(connection, eventId);
+			long processId = insertProcess(connection, eventId, stageId, "CONTROLLED_DISCHARGE", "{}");
+			try (var common = connection.prepareStatement("""
+				INSERT INTO bms.calibration_process_runtime
+					(calibration_process_id,attempt_number,checkpoint_data,latest_measurement)
+				VALUES (?,0,'{"marker":"common"}'::jsonb,'{"cells":{}}'::jsonb)
+				"""); var discharge = connection.prepareStatement("""
+				INSERT INTO bms.calibration_discharge_runtime
+					(calibration_process_id,attempt_number,raw_used_ah,official_used_ah)
+				VALUES (?,0,12.5,12.5)
+				""")) {
+				common.setLong(1, processId);
+				common.executeUpdate();
+				discharge.setLong(1, processId);
+				discharge.executeUpdate();
+				assertThrows(SQLException.class, discharge::executeUpdate);
+			}
+			try (var query = connection.prepareStatement("""
+				SELECT runtime.checkpoint_data->>'marker',discharge.raw_used_ah
+				FROM bms.calibration_process_runtime runtime
+				JOIN bms.calibration_discharge_runtime discharge
+					USING (calibration_process_id,attempt_number)
+				WHERE runtime.calibration_process_id=? AND runtime.attempt_number=0
+				""")) {
+				query.setLong(1, processId);
+				try (var result = query.executeQuery()) {
+					assertTrue(result.next());
+					assertEquals("common", result.getString(1));
+					assertEquals(12.5, result.getDouble(2), 0.0);
+				}
+			}
+		}
+	}
+
+	@Test
+	public void migrationBackfillsLegacyRuntimeAndStripsMutableProcessProperties() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		long processId;
+		try (var connection = this.dataSource.getConnection()) {
+			seed(connection, actorId, stringId);
+			long eventId = insertDraft(connection, actorId, stringId);
+			long stageId = insertStage(connection, eventId);
+			processId = insertProcess(connection, eventId, stageId, "BOOST_CHARGE_TO_VBOOST", """
+				{"boostTargetVoltageV":4.9,"checkpoint":{"marker":"legacy"},
+				 "latestMeasurement":{"stringVoltageV":4.8},"blockers":[],
+				 "recommendation":"CONTINUE"}
+				""");
+		}
+
+		FeatureSchemaMigration.migrate(new TestDatabase(this.dataSource));
+
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT runtime.checkpoint_data->>'marker',
+				(runtime.latest_measurement->>'stringVoltageV')::numeric,runtime.recommendation,
+				process.properties->>'boostTargetVoltageV',
+				jsonb_exists_any(process.properties,
+					ARRAY['checkpoint','latestMeasurement','blockers','recommendation']::text[])
+			FROM bms.calibration_process process
+			JOIN bms.calibration_process_runtime runtime
+				ON runtime.calibration_process_id=process.id
+				AND runtime.attempt_number=process.attempt_number
+			WHERE process.id=?
+			""")) {
+			query.setLong(1, processId);
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals("legacy", result.getString(1));
+				assertEquals(4.8, result.getDouble(2), 0.0);
+				assertEquals("CONTINUE", result.getString(3));
+				assertEquals("4.9", result.getString(4));
+				assertFalse(result.getBoolean(5));
+			}
+		}
+	}
+
+	@Test
+	public void migrationMovesLegacyDischargeStateIntoOneToOneExtension() throws Exception {
+		var actorId = UUID.randomUUID();
+		var stringId = UUID.randomUUID();
+		long processId;
+		try (var connection = this.dataSource.getConnection(); var statement = connection.createStatement()) {
+			seed(connection, actorId, stringId);
+			long eventId = insertDraft(connection, actorId, stringId);
+			long stageId = insertStage(connection, eventId);
+			processId = insertProcess(connection, eventId, stageId, "CONTROLLED_DISCHARGE", "{}");
+			statement.execute("ALTER TABLE bms.calibration_process_runtime ADD COLUMN raw_used_ah NUMERIC NOT NULL DEFAULT 0");
+			statement.execute("ALTER TABLE bms.calibration_process_runtime ADD COLUMN official_used_ah NUMERIC NOT NULL DEFAULT 0");
+			statement.execute("ALTER TABLE bms.calibration_process_runtime ADD COLUMN next_dod_milestone_percent INTEGER NOT NULL DEFAULT 5");
+			try (var insert = connection.prepareStatement("""
+				INSERT INTO bms.calibration_process_runtime
+					(calibration_process_id,attempt_number,raw_used_ah,official_used_ah,next_dod_milestone_percent)
+				VALUES (?,0,18.75,18.5,15)
+				""")) {
+				insert.setLong(1, processId);
+				insert.executeUpdate();
+			}
+			// Simulate a partially split deployment. The still-present mixed columns are
+			// authoritative and must replace, not lose, this older extension state.
+			try (var insert = connection.prepareStatement("""
+				INSERT INTO bms.calibration_discharge_runtime
+					(calibration_process_id,attempt_number,raw_used_ah,official_used_ah)
+				VALUES (?,0,1.0,1.0)
+				""")) {
+				insert.setLong(1, processId);
+				insert.executeUpdate();
+			}
+		}
+
+		FeatureSchemaMigration.migrate(new TestDatabase(this.dataSource));
+		// Re-running on the already-split schema must be a no-op for extension data.
+		FeatureSchemaMigration.migrate(new TestDatabase(this.dataSource));
+
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT raw_used_ah,official_used_ah,next_dod_milestone_percent
+			FROM bms.calibration_discharge_runtime
+			WHERE calibration_process_id=? AND attempt_number=0
+			""")) {
+			assertFalse(hasColumn(connection, "calibration_process_runtime", "raw_used_ah"));
+			query.setLong(1, processId);
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(18.75, result.getDouble(1), 0.0);
+				assertEquals(18.5, result.getDouble(2), 0.0);
+				assertEquals(15, result.getInt(3));
+			}
 		}
 	}
 
@@ -738,16 +879,18 @@ public class CalibrationSchemaPostgresTest {
 				new SampleWrite(finalMeasurement, finalEvaluation, "VALID", null, finalAt)));
 
 		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
-			SELECT runtime.snapshot_sequence,runtime.raw_used_ah,runtime.last_periodic_persisted_at,
+			SELECT runtime.snapshot_sequence,discharge.raw_used_ah,runtime.last_periodic_persisted_at,
 				(SELECT count(*) FROM jsonb_object_keys(runtime.latest_measurement->'cells')),
 				(runtime.latest_measurement->>'stringVoltageV')::numeric,
 				(runtime.latest_measurement #>> '{cells,1,voltageV}')::numeric,
-				(SELECT count(*) FROM jsonb_object_keys(process.properties->'latestMeasurement'->'cells')),
-				(process.properties->'latestMeasurement'->>'stringVoltageV')::numeric,
+				process.properties ? 'latestMeasurement',
 				(SELECT count(*) FROM bms.calibration_sample WHERE calibration_process_id=?),
 				(SELECT count(*) FROM bms.calibration_sample_reason reason JOIN bms.calibration_sample sample
 					ON sample.id=reason.calibration_sample_id WHERE sample.calibration_process_id=?)
 			FROM bms.calibration_process_runtime runtime
+			JOIN bms.calibration_discharge_runtime discharge
+				ON discharge.calibration_process_id=runtime.calibration_process_id
+				AND discharge.attempt_number=runtime.attempt_number
 			JOIN bms.calibration_process process ON process.id=runtime.calibration_process_id
 			WHERE runtime.calibration_process_id=? AND runtime.attempt_number=0
 			""")) {
@@ -762,10 +905,9 @@ public class CalibrationSchemaPostgresTest {
 				assertEquals(2, result.getInt(4));
 				assertEquals(4.61, result.getDouble(5), 0.0);
 				assertEquals(2.30, result.getDouble(6), 0.0);
-				assertEquals(2, result.getInt(7));
-				assertEquals(4.61, result.getDouble(8), 0.0);
-				assertEquals(3, result.getInt(9));
-				assertEquals(4, result.getInt(10));
+				assertFalse(result.getBoolean(7));
+				assertEquals(3, result.getInt(8));
+				assertEquals(4, result.getInt(9));
 			}
 		}
 
@@ -1276,6 +1418,23 @@ public class CalibrationSchemaPostgresTest {
 				.findFirst().orElseThrow().state().name());
 		assertEquals(initialCharge.id(), afterFloat.event().currentStageId().longValue());
 		assertEquals(3, afterFloat.event().eventVersion());
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT count(*),bool_and(NOT jsonb_exists_any(process.properties, ARRAY
+				['checkpoint','latestMeasurement','blockers','recommendation']::text[]))
+			FROM bms.calibration_process process
+			JOIN bms.calibration_process_runtime runtime
+				ON runtime.calibration_process_id=process.id
+				AND runtime.attempt_number=process.attempt_number
+			WHERE process.id IN (?,?) AND runtime.latest_measurement ? 'cells'
+			""")) {
+			query.setLong(1, boost.id());
+			query.setLong(2, initialFloat.id());
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(2, result.getInt(1));
+				assertTrue(result.getBoolean(2));
+			}
+		}
 
 		var boostReviewed = store.appendEvidence(new ManualEvidenceCommand(active.event().id(), initialCharge.id(), 3,
 				"BOOST_TARGET_REVIEWED", "PASS", null, null, null, null, null, null, null, null, null), actor);
@@ -1652,6 +1811,24 @@ public class CalibrationSchemaPostgresTest {
 			VALUES (?,0,'PREREQUISITES') RETURNING id
 			""")) {
 			insert.setLong(1, eventId);
+			try (var result = insert.executeQuery()) {
+				result.next();
+				return result.getLong(1);
+			}
+		}
+	}
+
+	private static long insertProcess(Connection connection, long eventId, long stageId, String processType,
+			String properties) throws SQLException {
+		try (var insert = connection.prepareStatement("""
+			INSERT INTO bms.calibration_process
+				(calibration_event_id,calibration_stage_id,process_order,process_type,sampling_policy,properties)
+			VALUES (?,?,0,?,'FINAL_SNAPSHOT',?::jsonb) RETURNING id
+			""")) {
+			insert.setLong(1, eventId);
+			insert.setLong(2, stageId);
+			insert.setString(3, processType);
+			insert.setString(4, properties);
 			try (var result = insert.executeQuery()) {
 				result.next();
 				return result.getLong(1);

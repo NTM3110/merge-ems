@@ -470,16 +470,51 @@ final class FeatureSchemaMigration {
 				last_captured_at TIMESTAMPTZ,
 				last_current_measured_at TIMESTAMPTZ,
 				last_domain_current_a NUMERIC,
-				last_delta_ah NUMERIC CHECK (last_delta_ah IS NULL OR last_delta_ah >= 0),
-				raw_used_ah NUMERIC NOT NULL DEFAULT 0 CHECK (raw_used_ah >= 0),
-				official_used_ah NUMERIC NOT NULL DEFAULT 0 CHECK (official_used_ah >= 0),
 				last_periodic_persisted_at TIMESTAMPTZ,
-				next_dod_milestone_percent INTEGER NOT NULL DEFAULT 5
-					CHECK (next_dod_milestone_percent BETWEEN 5 AND 105
-						AND next_dod_milestone_percent % 5 = 0),
 				quality_signature VARCHAR(512),
 				checkpoint_data JSONB NOT NULL DEFAULT '{}'::jsonb,
 				latest_measurement JSONB NOT NULL DEFAULT '{}'::jsonb,
+				blockers JSONB NOT NULL DEFAULT '[]'::jsonb,
+				recommendation VARCHAR(32),
+				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				PRIMARY KEY (calibration_process_id,attempt_number)
+			)
+			""");
+		// Existing installations created this table as a discharge-specific envelope.
+		// Add the common columns independently because CREATE TABLE IF NOT EXISTS does
+		// not evolve an already existing table.
+		execute(statement, "ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS blockers JSONB NOT NULL DEFAULT '[]'::jsonb");
+		execute(statement, "ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS recommendation VARCHAR(32)");
+		execute(statement, """
+			DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint
+					WHERE conname='calibration_runtime_blockers_array'
+					AND conrelid='bms.calibration_process_runtime'::regclass) THEN
+					ALTER TABLE bms.calibration_process_runtime
+						ADD CONSTRAINT calibration_runtime_blockers_array
+						CHECK (jsonb_typeof(blockers)='array');
+				END IF;
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint
+					WHERE conname='calibration_runtime_recommendation_check'
+					AND conrelid='bms.calibration_process_runtime'::regclass) THEN
+					ALTER TABLE bms.calibration_process_runtime
+						ADD CONSTRAINT calibration_runtime_recommendation_check
+						CHECK (recommendation IS NULL OR recommendation IN
+							('CONTINUE','BLOCKED','READY_TO_COMPLETE'));
+				END IF;
+			END $$
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.calibration_discharge_runtime (
+				calibration_process_id BIGINT NOT NULL,
+				attempt_number INTEGER NOT NULL CHECK (attempt_number >= 0),
+				last_delta_ah NUMERIC CHECK (last_delta_ah IS NULL OR last_delta_ah >= 0),
+				raw_used_ah NUMERIC NOT NULL DEFAULT 0 CHECK (raw_used_ah >= 0),
+				official_used_ah NUMERIC NOT NULL DEFAULT 0 CHECK (official_used_ah >= 0),
+				next_dod_milestone_percent INTEGER NOT NULL DEFAULT 5
+					CHECK (next_dod_milestone_percent BETWEEN 5 AND 105
+						AND next_dod_milestone_percent % 5 = 0),
 				per_cell_state JSONB NOT NULL DEFAULT '{}'::jsonb,
 				safety_state VARCHAR(32) NOT NULL DEFAULT 'CLEAR'
 					CHECK (safety_state IN ('CLEAR','LATCHED','STOP_CONFIRMED')),
@@ -487,8 +522,101 @@ final class FeatureSchemaMigration {
 				frozen_used_ah NUMERIC CHECK (frozen_used_ah IS NULL OR frozen_used_ah >= 0),
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				PRIMARY KEY (calibration_process_id,attempt_number)
+				PRIMARY KEY (calibration_process_id,attempt_number),
+				FOREIGN KEY (calibration_process_id,attempt_number)
+					REFERENCES bms.calibration_process_runtime(calibration_process_id,attempt_number)
+					ON DELETE RESTRICT
 			)
+			""");
+		// Copy discharge-only state out of the old mixed runtime row only when an
+		// installation actually still has legacy columns. Dynamic SQL avoids resolving
+		// removed columns on fresh/already-split schemas. If a partially split schema
+		// already has an extension row, the mixed row remains authoritative until these
+		// columns are removed, so merge it instead of silently discarding its values.
+		execute(statement, """
+			DO $$ BEGIN
+				IF EXISTS (SELECT 1 FROM information_schema.columns
+					WHERE table_schema='bms' AND table_name='calibration_process_runtime'
+						AND column_name IN ('last_delta_ah','raw_used_ah','official_used_ah',
+							'next_dod_milestone_percent','per_cell_state','safety_state',
+							'safety_triggered_at','frozen_used_ah')) THEN
+					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS last_delta_ah NUMERIC;
+					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS raw_used_ah NUMERIC NOT NULL DEFAULT 0;
+					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS official_used_ah NUMERIC NOT NULL DEFAULT 0;
+					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS next_dod_milestone_percent INTEGER NOT NULL DEFAULT 5;
+					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS per_cell_state JSONB NOT NULL DEFAULT '{}'::jsonb;
+					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS safety_state VARCHAR(32) NOT NULL DEFAULT 'CLEAR';
+					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS safety_triggered_at TIMESTAMPTZ;
+					ALTER TABLE bms.calibration_process_runtime ADD COLUMN IF NOT EXISTS frozen_used_ah NUMERIC;
+					EXECUTE $migration$
+						INSERT INTO bms.calibration_discharge_runtime
+							(calibration_process_id,attempt_number,last_delta_ah,raw_used_ah,official_used_ah,
+							 next_dod_milestone_percent,per_cell_state,safety_state,safety_triggered_at,
+							 frozen_used_ah,updated_at)
+						SELECT runtime.calibration_process_id,runtime.attempt_number,runtime.last_delta_ah,
+							runtime.raw_used_ah,runtime.official_used_ah,runtime.next_dod_milestone_percent,
+							runtime.per_cell_state,runtime.safety_state,runtime.safety_triggered_at,
+							runtime.frozen_used_ah,runtime.updated_at
+						FROM bms.calibration_process_runtime runtime
+						JOIN bms.calibration_process process ON process.id=runtime.calibration_process_id
+						WHERE process.process_type='CONTROLLED_DISCHARGE'
+						ON CONFLICT (calibration_process_id,attempt_number) DO UPDATE SET
+							last_delta_ah=EXCLUDED.last_delta_ah,
+							raw_used_ah=EXCLUDED.raw_used_ah,
+							official_used_ah=EXCLUDED.official_used_ah,
+							next_dod_milestone_percent=EXCLUDED.next_dod_milestone_percent,
+							per_cell_state=EXCLUDED.per_cell_state,
+							safety_state=EXCLUDED.safety_state,
+							safety_triggered_at=EXCLUDED.safety_triggered_at,
+							frozen_used_ah=EXCLUDED.frozen_used_ah,
+							updated_at=EXCLUDED.updated_at
+					$migration$;
+					ALTER TABLE bms.calibration_process_runtime DROP COLUMN last_delta_ah;
+					ALTER TABLE bms.calibration_process_runtime DROP COLUMN raw_used_ah;
+					ALTER TABLE bms.calibration_process_runtime DROP COLUMN official_used_ah;
+					ALTER TABLE bms.calibration_process_runtime DROP COLUMN next_dod_milestone_percent;
+					ALTER TABLE bms.calibration_process_runtime DROP COLUMN per_cell_state;
+					ALTER TABLE bms.calibration_process_runtime DROP COLUMN safety_state;
+					ALTER TABLE bms.calibration_process_runtime DROP COLUMN safety_triggered_at;
+					ALTER TABLE bms.calibration_process_runtime DROP COLUMN frozen_used_ah;
+				END IF;
+			END $$
+			""");
+		// Backfill the current attempt of every legacy automatic process, then remove
+		// duplicate mutable runtime keys from its configuration JSON in the same schema
+		// transaction. A worker still retains a read fallback for deployments upgraded
+		// across versions.
+		execute(statement, """
+			INSERT INTO bms.calibration_process_runtime
+				(calibration_process_id,attempt_number,checkpoint_data,latest_measurement,blockers,recommendation,updated_at)
+			SELECT process.id,process.attempt_number,
+				COALESCE(process.properties->'checkpoint','{}'::jsonb),
+				COALESCE(process.properties->'latestMeasurement','{}'::jsonb),
+				CASE WHEN jsonb_typeof(process.properties->'blockers')='array'
+					THEN process.properties->'blockers' ELSE '[]'::jsonb END,
+				process.properties->>'recommendation',now()
+			FROM bms.calibration_process process
+			WHERE process.properties ?| ARRAY['checkpoint','latestMeasurement','blockers','recommendation']
+			ON CONFLICT (calibration_process_id,attempt_number) DO UPDATE SET
+				checkpoint_data=CASE
+					WHEN bms.calibration_process_runtime.checkpoint_data='{}'::jsonb
+					THEN EXCLUDED.checkpoint_data ELSE bms.calibration_process_runtime.checkpoint_data END,
+				latest_measurement=CASE
+					WHEN bms.calibration_process_runtime.latest_measurement='{}'::jsonb
+					THEN EXCLUDED.latest_measurement ELSE bms.calibration_process_runtime.latest_measurement END,
+				blockers=CASE WHEN bms.calibration_process_runtime.blockers='[]'::jsonb
+					THEN EXCLUDED.blockers ELSE bms.calibration_process_runtime.blockers END,
+				recommendation=COALESCE(bms.calibration_process_runtime.recommendation,EXCLUDED.recommendation),
+				updated_at=now()
+			""");
+		execute(statement, """
+			UPDATE bms.calibration_process process
+			SET properties=process.properties-ARRAY['checkpoint','latestMeasurement','blockers','recommendation']::text[],
+				updated_at=now()
+			WHERE process.properties ?| ARRAY['checkpoint','latestMeasurement','blockers','recommendation']
+				AND EXISTS (SELECT 1 FROM bms.calibration_process_runtime runtime
+					WHERE runtime.calibration_process_id=process.id
+					AND runtime.attempt_number=process.attempt_number)
 			""");
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_cell_cutoff_crossing (
