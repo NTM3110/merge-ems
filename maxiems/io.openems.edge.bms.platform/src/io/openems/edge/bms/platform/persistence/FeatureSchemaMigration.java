@@ -847,6 +847,8 @@ final class FeatureSchemaMigration {
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_sample_event_stage_time ON bms.calibration_sample(calibration_event_id,calibration_stage_id,measurement_time)");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_process_active ON bms.calibration_process(calibration_event_id,calibration_stage_id) WHERE state IN ('ACTIVE','BLOCKED')");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_process_transition_history ON bms.calibration_process_transition(calibration_event_id,calibration_stage_id,occurred_at)");
+		execute(statement,
+				"ALTER TABLE bms.calibration_process_transition ADD COLUMN IF NOT EXISTS evidence JSONB NOT NULL DEFAULT '{}'::jsonb");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_manual_evidence_event_stage ON bms.calibration_manual_evidence(calibration_event_id,calibration_stage_id,recorded_at)");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_runtime_updated ON bms.calibration_process_runtime(updated_at)");
 		execute(statement, "CREATE INDEX IF NOT EXISTS calibration_cutoff_event_attempt ON bms.calibration_cell_cutoff_crossing(calibration_event_id,calibration_process_id,process_attempt_number)");

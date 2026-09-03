@@ -64,8 +64,8 @@ public class CalibrationConfigurationAndCalculationTest {
 	@Test
 	public void defaultsAndValidatesDischargeSafetyFloor() {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
-		assertEquals(1.75, configuration.safetyFloorVoltagePerCell(), 0.000001);
-		assertEquals(1.70, configuration.withSafetyFloorVoltagePerCell(1.70).safetyFloorVoltagePerCell(), 0.000001);
+		assertEquals(1.70, configuration.safetyFloorVoltagePerCell(), 0.000001);
+		assertEquals(1.65, configuration.withSafetyFloorVoltagePerCell(1.65).safetyFloorVoltagePerCell(), 0.000001);
 		assertThrows(IllegalArgumentException.class,
 				() -> configuration.withSafetyFloorVoltagePerCell(configuration.cutoffVoltagePerCell()));
 		assertThrows(IllegalArgumentException.class,
@@ -75,11 +75,37 @@ public class CalibrationConfigurationAndCalculationTest {
 	}
 
 	@Test
+	public void initialBaselineCutoffDependsOnDischargeDuration() {
+		assertEquals(1.80,
+				CalibrationEventConfiguration.initialBaselineCutoffVoltagePerCell(DischargeMethod.C10), 0.000001);
+		assertEquals(1.75,
+				CalibrationEventConfiguration.initialBaselineCutoffVoltagePerCell(DischargeMethod.C5), 0.000001);
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationEventConfiguration.initialBaselineCutoffVoltagePerCell(DischargeMethod.PERIODIC));
+		assertThrows(NullPointerException.class,
+				() -> CalibrationEventConfiguration.initialBaselineCutoffVoltagePerCell(null));
+	}
+
+	@Test
 	public void persistedConfigurationWithoutSafetyFloorUsesLegacyDefault() {
 		var original = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var json = JsonParser.parseString(new Gson().toJson(original)).getAsJsonObject();
 		json.remove("safetyFloorVoltagePerCell");
 		var restored = CalibrationEventStore.configuration(json.toString());
+		assertEquals(1.70, restored.safetyFloorVoltagePerCell(), 0.000001);
+	}
+
+	@Test
+	public void persistedInitialBaselineKeepsItsImmutableLegacyCutoff() {
+		var json = JsonParser.parseString(
+				new Gson().toJson(CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE)))
+				.getAsJsonObject();
+		json.addProperty("cutoffVoltagePerCell", 1.85);
+		json.addProperty("safetyFloorVoltagePerCell", 1.75);
+
+		var restored = CalibrationEventStore.configuration(json.toString());
+
+		assertEquals(1.85, restored.cutoffVoltagePerCell(), 0.000001);
 		assertEquals(1.75, restored.safetyFloorVoltagePerCell(), 0.000001);
 	}
 

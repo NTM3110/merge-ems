@@ -172,6 +172,12 @@ public final class CalibrationEventModels {
 			long expectedEventVersion, double safetyFloorVoltagePerCell) {
 	}
 
+	/** Versioned discharge-monitor policy selected before controlled discharge starts. */
+	public record ConfigureDischargeMonitorCommand(long calibrationEventId, long calibrationStageId,
+			long expectedEventVersion, double safetyFloorVoltagePerCell,
+			int maxWrongCurrentDirectionSamples) {
+	}
+
 	/**
 	 * Versioned Float-window policy selected before Initial Baseline charge starts.
 	 * The equipment configuration remains immutable; this policy is persisted on
@@ -180,6 +186,18 @@ public final class CalibrationEventModels {
 	public record ConfigureFloatStablePolicyCommand(long calibrationEventId, long calibrationStageId,
 			long expectedEventVersion, int floatStableDurationMinutes, double floatVoltageToleranceV,
 			double floatCurrentMinA, double floatCurrentMaxA) {
+	}
+
+	/** Versioned policy update for the exact currently-active Float process. */
+	public record ConfigureActiveFloatCurrentRangeCommand(long calibrationEventId, long calibrationStageId,
+			long calibrationProcessId, int processAttemptNumber, long expectedEventVersion,
+			double floatCurrentMinA, double floatCurrentMaxA, String reason) {
+	}
+
+	/** Versioned policy update for the exact currently-active Voc capture process. */
+	public record ConfigureActiveVocDeadbandCommand(long calibrationEventId, long calibrationStageId,
+			long calibrationProcessId, int processAttemptNumber, long expectedEventVersion,
+			double vocCurrentDeadbandA, String reason) {
 	}
 
 	public record ManualEvidenceCommand(long calibrationEventId, long calibrationStageId, long expectedEventVersion,
@@ -243,7 +261,8 @@ public final class CalibrationEventModels {
 	public record WorkerEvent(long eventId, long stageId, UUID stringId, String stringKey,
 			CalibrationEventConfiguration configuration, int demoTimeScaleFactor, CalibrationStageType stageType, StageState stageState,
 			JsonElement checkpoint, Long previousMonthlyEventId, Double previousMonthlyFloatCurrentA,
-			Long previousMonthlyMeasuredAt, Long processId, Integer processAttemptNumber, ProcessState processState, String samplingPolicy,
+			Long previousMonthlyMeasuredAt, Long processId, Integer processAttemptNumber, String processType,
+			ProcessState processState, String samplingPolicy,
 			JsonElement processProperties, JsonElement runtimeCheckpoint) {
 		public WorkerEvent(long eventId, long stageId, UUID stringId, String stringKey,
 				CalibrationEventConfiguration configuration, int demoTimeScaleFactor, CalibrationStageType stageType,
@@ -253,7 +272,7 @@ public final class CalibrationEventModels {
 				JsonElement processProperties) {
 			this(eventId, stageId, stringId, stringKey, configuration, demoTimeScaleFactor, stageType, stageState,
 					checkpoint, previousMonthlyEventId, previousMonthlyFloatCurrentA, previousMonthlyMeasuredAt,
-					processId, processAttemptNumber, processState, samplingPolicy, processProperties, null);
+					processId, processAttemptNumber, null, processState, samplingPolicy, processProperties, null);
 		}
 	}
 

@@ -3,6 +3,7 @@ package io.openems.edge.bms.platform.calibration;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.util.UUID;
@@ -33,6 +34,55 @@ public class DischargeStageMonitorTest {
 		}
 		assertEquals(10.0 / 6.0, evaluation.checkpoint().lastDeltaAh(), 0.000001);
 		assertEquals(100.0, evaluation.checkpoint().rawUsedAh(), 0.000001);
+	}
+
+	@Test
+	public void wrongCurrentDirectionAllowsConfiguredMaximumThenBlocksAndCorrectDirectionResetsCounter() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var monitor = new DischargeStageMonitor();
+		CalibrationStageEvaluation<DischargeStageMonitor.Checkpoint> evaluation = null;
+		for (int sample = 1; sample <= 3; sample++) {
+			long measurementTime = CalibrationTestFixtures.BASE_TIME + sample * 1_000L;
+			evaluation = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+					CalibrationTestFixtures.measurement(configuration, sample, measurementTime, -10.0, 25.0,
+							2.0, 2.0, 2.0),
+					evaluation == null ? null : evaluation.checkpoint(), measurementTime,
+					CalibrationDemoTimeScale.REAL_TIME, 3);
+			assertTrue(evaluation.blockers().isEmpty());
+			assertEquals(sample, evaluation.checkpoint().consecutiveWrongCurrentDirectionSamples());
+		}
+
+		long fourthTime = CalibrationTestFixtures.BASE_TIME + 4_000L;
+		var blocked = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 4, fourthTime, -10.0, 25.0, 2.0, 2.0, 2.0),
+				evaluation.checkpoint(), fourthTime, CalibrationDemoTimeScale.REAL_TIME, 3);
+		assertTrue(blocked.blockers().contains(CalibrationBlocker.PHASE_CURRENT_INCONSISTENT));
+		assertEquals(4, blocked.checkpoint().consecutiveWrongCurrentDirectionSamples());
+
+		long correctTime = CalibrationTestFixtures.BASE_TIME + 5_000L;
+		var recovered = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 5, correctTime, 10.0, 25.0, 2.0, 2.0, 2.0),
+				blocked.checkpoint(), correctTime, CalibrationDemoTimeScale.REAL_TIME, 3);
+		assertTrue(recovered.blockers().isEmpty());
+		assertEquals(0, recovered.checkpoint().consecutiveWrongCurrentDirectionSamples());
+		assertEquals(0.0, recovered.checkpoint().lastDeltaAh(), 0.000001);
+		assertEquals(blocked.checkpoint().rawUsedAh(), recovered.checkpoint().rawUsedAh(), 0.000001);
+
+		long followingTime = CalibrationTestFixtures.BASE_TIME + 6_000L;
+		var following = monitor.evaluate(configuration, CalibrationStageType.DISCHARGE,
+				CalibrationTestFixtures.measurement(configuration, 6, followingTime, 10.0, 25.0, 2.0, 2.0, 2.0),
+				recovered.checkpoint(), followingTime, CalibrationDemoTimeScale.REAL_TIME, 3);
+		assertTrue(following.checkpoint().lastDeltaAh() > 0.0);
+	}
+
+	@Test
+	public void invalidWrongCurrentDirectionMaximumIsRejected() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var measurement = CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME,
+				-10.0, 25.0, 2.0, 2.0, 2.0);
+		assertThrows(IllegalArgumentException.class,
+				() -> new DischargeStageMonitor().evaluate(configuration, CalibrationStageType.DISCHARGE, measurement,
+						null, CalibrationTestFixtures.BASE_TIME, CalibrationDemoTimeScale.REAL_TIME, 0));
 	}
 
 	@Test

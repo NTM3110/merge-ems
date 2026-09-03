@@ -89,7 +89,10 @@ public class CalibrationJsonApiTest {
 				CalibrationJsonApi.APPEND_EVIDENCE, CalibrationJsonApi.EXECUTE_STAGE_ACTION,
 				CalibrationJsonApi.START_PROCESS, CalibrationJsonApi.COMPLETE_PROCESS,
 				CalibrationJsonApi.CONFIRM_DISCHARGE_STOPPED,
-				CalibrationJsonApi.CONFIGURE_DEMO_TIME_SCALE, CalibrationJsonApi.REDO_STAGE,
+				CalibrationJsonApi.CONFIGURE_DEMO_TIME_SCALE, CalibrationJsonApi.CONFIGURE_DISCHARGE_MONITOR,
+				CalibrationJsonApi.CONFIGURE_ACTIVE_FLOAT_CURRENT_RANGE,
+				CalibrationJsonApi.CONFIGURE_ACTIVE_VOC_DEADBAND,
+				CalibrationJsonApi.REDO_STAGE,
 				CalibrationJsonApi.SAMPLES, CalibrationJsonApi.CURVE_POINTS, CalibrationJsonApi.HISTORY)) {
 			var call = new Call<JsonrpcRequest, JsonrpcResponse>(new GenericJsonrpcRequest(method, new JsonObject()));
 			builder.handle(call);
@@ -197,20 +200,28 @@ public class CalibrationJsonApiTest {
 		assertEquals("str4", command.configuration().stringKey());
 		assertEquals(110, command.configuration().cellCount());
 		assertEquals(200.0, command.configuration().ratedCapacityAh());
-		assertEquals(1.85, command.configuration().cutoffVoltagePerCell());
+		assertEquals(1.80, command.configuration().cutoffVoltagePerCell());
 		assertEquals(-3.3, command.configuration().floatTemperatureCoefficientMvPerCellC());
 		assertEquals(60, command.configuration().snapshotFreshnessSeconds());
 		assertEquals(1, command.configuration().mappingVersion());
 		assertEquals(37.5, command.configuration().chargeCurrentLimitA());
-		assertEquals(1.75, command.configuration().safetyFloorVoltagePerCell(), 0.000001);
+		assertEquals(1.70, command.configuration().safetyFloorVoltagePerCell(), 0.000001);
 		assertEquals(CalibrationEventConfiguration.DISCHARGE_VOLTAGE_FLOOR_POLICY,
 				command.configuration().dischargeVoltageFloorPolicy());
 		assertFalse(result.has("supervisor"));
 		assertFalse(result.has("workOrder"));
 		assertEquals(110, result.getAsJsonObject("configuration").get("cellCount").getAsInt());
 		assertEquals(37.5, result.getAsJsonObject("configuration").get("chargeCurrentLimitA").getAsDouble());
-		assertEquals(1.75,
+		assertEquals(1.70,
 				result.getAsJsonObject("configuration").get("safetyFloorVoltagePerCell").getAsDouble(), 0.000001);
+
+		var c5 = createParams();
+		c5.addProperty("dischargeMethod", "C5");
+		var c5Result = invoke(api, CalibrationJsonApi.CREATE, c5);
+		assertEquals(1.75, service.command.configuration().cutoffVoltagePerCell(), 0.000001);
+		assertEquals(1.65, service.command.configuration().safetyFloorVoltagePerCell(), 0.000001);
+		assertEquals(1.75,
+				c5Result.getAsJsonObject("configuration").get("cutoffVoltagePerCell").getAsDouble(), 0.000001);
 
 		var configured = createParams();
 		configured.addProperty("safetyFloorVoltagePerCell", 1.70);
@@ -218,7 +229,7 @@ public class CalibrationJsonApiTest {
 		assertEquals(1.70, service.command.configuration().safetyFloorVoltagePerCell(), 0.000001);
 
 		var invalidSafetyFloor = createParams();
-		invalidSafetyFloor.addProperty("safetyFloorVoltagePerCell", 1.85);
+		invalidSafetyFloor.addProperty("safetyFloorVoltagePerCell", 1.80);
 		assertRouteFailure(api, invalidSafetyFloor,
 				"safetyFloorVoltagePerCell must be strictly below cutoffVoltagePerCell");
 	}
@@ -350,6 +361,19 @@ public class CalibrationJsonApiTest {
 		assertThrows(IllegalArgumentException.class,
 				() -> CalibrationJsonApi.configureDischargeSafetyFloorCommand(safetyFloor));
 
+		var dischargeMonitor = new JsonObject();
+		dischargeMonitor.addProperty("calibrationEventId", 42);
+		dischargeMonitor.addProperty("calibrationStageId", 7);
+		dischargeMonitor.addProperty("expectedEventVersion", 12);
+		dischargeMonitor.addProperty("safetyFloorVoltagePerCell", 1.70);
+		dischargeMonitor.addProperty("maxWrongCurrentDirectionSamples", 3);
+		var dischargeMonitorCommand = CalibrationJsonApi.configureDischargeMonitorCommand(dischargeMonitor);
+		assertEquals(1.70, dischargeMonitorCommand.safetyFloorVoltagePerCell(), 0.000001);
+		assertEquals(3, dischargeMonitorCommand.maxWrongCurrentDirectionSamples());
+		dischargeMonitor.addProperty("maxWrongCurrentDirectionSamples", 0);
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationJsonApi.configureDischargeMonitorCommand(dischargeMonitor));
+
 		var timeScale = new JsonObject();
 		timeScale.addProperty("calibrationEventId", 42);
 		timeScale.addProperty("calibrationStageId", 7);
@@ -373,6 +397,26 @@ public class CalibrationJsonApiTest {
 		floatPolicy.addProperty("floatCurrentMaxA", -0.1);
 		assertThrows(IllegalArgumentException.class,
 				() -> CalibrationJsonApi.configureFloatStablePolicyCommand(floatPolicy));
+
+		var activeFloat = new JsonObject();
+		activeFloat.addProperty("calibrationEventId", 42);
+		activeFloat.addProperty("calibrationStageId", 7);
+		activeFloat.addProperty("calibrationProcessId", 9);
+		activeFloat.addProperty("processAttemptNumber", 2);
+		activeFloat.addProperty("expectedEventVersion", 12);
+		activeFloat.addProperty("floatCurrentMinA", 0.0);
+		activeFloat.addProperty("floatCurrentMaxA", 0.15);
+		activeFloat.addProperty("reason", "Observed stable current");
+		assertEquals(2, CalibrationJsonApi.activeFloatCurrentRangeCommand(activeFloat).processAttemptNumber());
+		activeFloat.addProperty("reason", " ");
+		assertThrows(IllegalArgumentException.class,
+				() -> CalibrationJsonApi.activeFloatCurrentRangeCommand(activeFloat));
+		activeFloat.addProperty("reason", "Observed stable current");
+
+		var activeVoc = activeFloat.deepCopy();
+		activeVoc.remove("floatCurrentMinA"); activeVoc.remove("floatCurrentMaxA");
+		activeVoc.addProperty("vocCurrentDeadbandA", 0.05);
+		assertEquals(0.05, CalibrationJsonApi.activeVocDeadbandCommand(activeVoc).vocCurrentDeadbandA(), 0.000001);
 	}
 
 	@Test

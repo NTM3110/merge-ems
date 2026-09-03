@@ -39,6 +39,10 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 	public static final double LEGACY_FLOAT_CURRENT_MAX_A = 0.2;
 	/** Default charger safety limit: 20% of the string rated capacity. */
 	public static final double DEFAULT_CHARGE_CURRENT_LIMIT_CAPACITY_FRACTION = 0.20;
+	/** End voltage for a 10-hour Initial Baseline discharge. */
+	public static final double INITIAL_BASELINE_C10_CUTOFF_VOLTAGE_PER_CELL = 1.80;
+	/** End voltage for a 5-hour Initial Baseline discharge. */
+	public static final double INITIAL_BASELINE_C5_CUTOFF_VOLTAGE_PER_CELL = 1.75;
 	/** Default safety margin below the configured discharge cutoff. */
 	public static final double DEFAULT_SAFETY_FLOOR_MARGIN_V = 0.10;
 
@@ -186,6 +190,15 @@ public record CalibrationEventConfiguration(CalibrationEventType eventType, Stri
 	public static double defaultChargeCurrentLimitA(double ratedCapacityAh) {
 		requirePositive(ratedCapacityAh, "ratedCapacityAh");
 		return ratedCapacityAh * DEFAULT_CHARGE_CURRENT_LIMIT_CAPACITY_FRACTION;
+	}
+
+	/** Returns the discharge-method-specific cutoff for a new Initial Baseline. */
+	public static double initialBaselineCutoffVoltagePerCell(DischargeMethod dischargeMethod) {
+		return switch (Objects.requireNonNull(dischargeMethod, "dischargeMethod")) {
+		case C10 -> INITIAL_BASELINE_C10_CUTOFF_VOLTAGE_PER_CELL;
+		case C5 -> INITIAL_BASELINE_C5_CUTOFF_VOLTAGE_PER_CELL;
+		case PERIODIC -> throw new IllegalArgumentException("Initial Baseline dischargeMethod must be C10 or C5");
+		};
 	}
 
 	public static double defaultSafetyFloorVoltagePerCell(double cutoffVoltagePerCell) {

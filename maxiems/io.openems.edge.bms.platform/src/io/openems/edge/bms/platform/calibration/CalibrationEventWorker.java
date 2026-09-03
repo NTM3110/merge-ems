@@ -95,10 +95,8 @@ public class CalibrationEventWorker {
 		 * PRE_DISCHARGE_FLOAT process must always be evaluated as cool-down, even if
 		 * an old JSON envelope happens to contain a Float target.
 		 */
-		if ((event.stageType() == CalibrationStageType.INITIAL_CHARGE
-				|| event.stageType() == CalibrationStageType.RECHARGE)
-				&& event.processState() != null && event.processProperties() != null && event.processProperties().isJsonObject()
-				&& event.processProperties().getAsJsonObject().has("floatTargetVoltageV")) {
+		if ("FLOAT_SETTLEMENT_TO_VFLOAT".equals(event.processType())
+				|| "RECOVERY_FLOAT_STABILIZATION".equals(event.processType())) {
 			return new FloatChargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
 					checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
 		}
@@ -110,14 +108,49 @@ public class CalibrationEventWorker {
 		case POST_RECHARGE_FLOAT -> new FloatChargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
 				checkpoint(event, FloatChargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
 		case DISCHARGE -> new DischargeStageMonitor().evaluate(configuration, event.stageType(), measurement,
-				checkpoint(event, DischargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor());
-		case PREREQUISITES, MONTHLY_INSPECTION, SIX_MONTH_INSPECTION, BASELINE_CAPTURE -> new InspectionStageMonitor()
+				checkpoint(event, DischargeStageMonitor.Checkpoint.class), nowMillis, event.demoTimeScaleFactor(),
+				dischargeMaxWrongCurrentDirectionSamples(event));
+		case BASELINE_CAPTURE -> new VocBaselineMonitor().evaluate(configuration, event.stageType(), measurement,
+				checkpoint(event, VocBaselineMonitor.Checkpoint.class), nowMillis, vocCurrentDeadbandA(event));
+		case PREREQUISITES, MONTHLY_INSPECTION, SIX_MONTH_INSPECTION -> new InspectionStageMonitor()
 				.evaluate(configuration, event.stageType(), measurement,
 						checkpoint(event, InspectionStageMonitor.Checkpoint.class), nowMillis,
 						event.previousMonthlyEventId(), event.previousMonthlyFloatCurrentA(),
 						event.previousMonthlyMeasuredAt());
 		default -> throw new IllegalArgumentException("Stage has no automatic monitor: " + event.stageType());
 		};
+	}
+
+	private static double vocCurrentDeadbandA(WorkerEvent event) {
+		if (event.processProperties() == null || !event.processProperties().isJsonObject()) {
+			return event.configuration().currentDeadbandA();
+		}
+		var value = event.processProperties().getAsJsonObject().get("vocCurrentDeadbandA");
+		if (value == null || value.isJsonNull()) return event.configuration().currentDeadbandA();
+		double result = value.getAsDouble();
+		if (!Double.isFinite(result) || result < 0) {
+			throw new IllegalArgumentException("Active Voc process has an invalid vocCurrentDeadbandA");
+		}
+		return result;
+	}
+
+	private static int dischargeMaxWrongCurrentDirectionSamples(WorkerEvent event) {
+		if (event.processProperties() == null || !event.processProperties().isJsonObject()) {
+			return DischargeStageMonitor.DEFAULT_MAX_WRONG_CURRENT_DIRECTION_SAMPLES;
+		}
+		var value = event.processProperties().getAsJsonObject()
+				.get(DischargeStageMonitor.MAX_WRONG_CURRENT_DIRECTION_SAMPLES_PROPERTY);
+		if (value == null || value.isJsonNull()) {
+			return DischargeStageMonitor.DEFAULT_MAX_WRONG_CURRENT_DIRECTION_SAMPLES;
+		}
+		try {
+			int result = value.getAsInt();
+			if (result <= 0) throw new IllegalArgumentException();
+			return result;
+		} catch (RuntimeException e) {
+			throw new IllegalArgumentException("Active discharge process has an invalid "
+					+ DischargeStageMonitor.MAX_WRONG_CURRENT_DIRECTION_SAMPLES_PROPERTY, e);
+		}
 	}
 
 	/** Resolves the audited process-level Float policy without rewriting equipment configuration. */

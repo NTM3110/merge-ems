@@ -1,3 +1,4 @@
+
 package io.openems.edge.bms.platform.discharge;
 
 import java.sql.SQLException;

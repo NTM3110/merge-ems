@@ -17,6 +17,10 @@ import io.openems.edge.bms.platform.calibration.CalibrationStageEvaluation.Recom
 /** Integrates one fresh discharge snapshot at most once and freezes its first endpoint. */
 public final class DischargeStageMonitor implements CalibrationStageMonitor<DischargeStageMonitor.Checkpoint> {
 
+	/** Number of consecutive wrong-direction samples tolerated by default. */
+	public static final int DEFAULT_MAX_WRONG_CURRENT_DIRECTION_SAMPLES = 3;
+	public static final String MAX_WRONG_CURRENT_DIRECTION_SAMPLES_PROPERTY = "maxWrongCurrentDirectionSamples";
+
 	@Override
 	public CalibrationStageEvaluation<Checkpoint> evaluate(CalibrationEventConfiguration configuration,
 			CalibrationStageType stageType, CalibrationMeasurement measurement, Checkpoint checkpoint, long nowMillis) {
@@ -32,7 +36,22 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 	public CalibrationStageEvaluation<Checkpoint> evaluate(CalibrationEventConfiguration configuration,
 			CalibrationStageType stageType, CalibrationMeasurement measurement, Checkpoint checkpoint, long nowMillis,
 			int demoTimeScaleFactor) {
+		return evaluate(configuration, stageType, measurement, checkpoint, nowMillis, demoTimeScaleFactor,
+				DEFAULT_MAX_WRONG_CURRENT_DIRECTION_SAMPLES);
+	}
+
+	/**
+	 * Evaluates one discharge measurement with an audited wrong-current-direction
+	 * tolerance. The configured number is allowed; the following consecutive
+	 * accepted fresh measurement blocks the process.
+	 */
+	public CalibrationStageEvaluation<Checkpoint> evaluate(CalibrationEventConfiguration configuration,
+			CalibrationStageType stageType, CalibrationMeasurement measurement, Checkpoint checkpoint, long nowMillis,
+			int demoTimeScaleFactor, int maxWrongCurrentDirectionSamples) {
 		CalibrationDemoTimeScale.requireSupported(demoTimeScaleFactor);
+		if (maxWrongCurrentDirectionSamples <= 0) {
+			throw new IllegalArgumentException("maxWrongCurrentDirectionSamples must be positive");
+		}
 		if (stageType != CalibrationStageType.DISCHARGE) {
 			throw new IllegalArgumentException("DischargeStageMonitor does not support " + stageType);
 		}
@@ -49,16 +68,27 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		}
 		var blockers = new ArrayList<>(CalibrationMeasurementValidator.validate(configuration, measurement, nowMillis,
 				CalibrationMeasurementValidator.Requirements.discharge()));
-		if (blockers.isEmpty()) {
-			addOrderingBlockers(configuration, measurement, checkpoint, blockers,
-					checkpoint != null && checkpoint.effectiveSafetyState() == SafetyState.LATCHED);
-		}
+		if (blockers.isEmpty()) addOrderingBlockers(measurement, checkpoint, blockers);
 		if (!blockers.isEmpty()) {
 			return new CalibrationStageEvaluation<>(checkpoint, blockers, List.of(),
 					List.of(PersistenceReason.QUALITY_CHANGE), Recommendation.BLOCKED);
 		}
 
 		var safetyState = checkpoint == null ? SafetyState.CLEAR : checkpoint.effectiveSafetyState();
+		boolean wrongCurrentDirection = safetyState != SafetyState.LATCHED
+				&& measurement.domainCurrentA() <= configuration.currentDeadbandA();
+		int consecutiveWrongCurrentDirectionSamples = wrongCurrentDirection
+				? (checkpoint == null ? 0 : checkpoint.consecutiveWrongCurrentDirectionSamples()) + 1
+				: 0;
+		if (wrongCurrentDirection) {
+			var updated = directionCheckpoint(measurement, checkpoint, consecutiveWrongCurrentDirectionSamples);
+			if (consecutiveWrongCurrentDirectionSamples > maxWrongCurrentDirectionSamples) {
+				return new CalibrationStageEvaluation<>(updated,
+						List.of(CalibrationBlocker.PHASE_CURRENT_INCONSISTENT), List.of(),
+						List.of(PersistenceReason.QUALITY_CHANGE), Recommendation.BLOCKED);
+			}
+			return new CalibrationStageEvaluation<>(updated, List.of(), List.of(), List.of(), Recommendation.CONTINUE);
+		}
 		double rawUsedAh = checkpoint == null ? 0.0 : checkpoint.rawUsedAh();
 		double deltaAh = 0.0;
 		// A calculator activate/modified publishes a new opaque generation. The
@@ -140,7 +170,7 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 				measurement.capturedAt(), measurement.currentMeasuredAt(), measurement.domainCurrentA(), deltaAh, rawUsedAh, dodPercent,
 				Math.max(previousMilestone, currentMilestone), temperatureSum, temperatureSampleCount, endpoint,
 				cellUpdate.states(), cellUpdate.newEndpoints(), safetyState, frozenUsedAh, safetyTriggers,
-				newSafetyTriggers);
+				newSafetyTriggers, consecutiveWrongCurrentDirectionSamples);
 		if (endpoint != null && endpoint.kcFactor() == null
 				&& endpoint.resultMethod() == CapacityResultMethod.FULL_CUTOFF) {
 			return new CalibrationStageEvaluation<>(updated,
@@ -152,12 +182,8 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 						: endpoint == null ? Recommendation.CONTINUE : Recommendation.READY_TO_COMPLETE);
 	}
 
-	private static void addOrderingBlockers(CalibrationEventConfiguration configuration,
-			CalibrationMeasurement measurement, Checkpoint checkpoint, List<CalibrationBlocker> blockers,
-			boolean safetyLatched) {
-		if (!safetyLatched && measurement.domainCurrentA() <= configuration.currentDeadbandA()) {
-			blockers.add(CalibrationBlocker.PHASE_CURRENT_INCONSISTENT);
-		}
+	private static void addOrderingBlockers(CalibrationMeasurement measurement, Checkpoint checkpoint,
+			List<CalibrationBlocker> blockers) {
 		if (checkpoint == null) {
 			return;
 		}
@@ -174,6 +200,21 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 		}
 	}
 
+	private static Checkpoint directionCheckpoint(CalibrationMeasurement measurement, Checkpoint checkpoint,
+			int consecutiveWrongCurrentDirectionSamples) {
+		return new Checkpoint(measurement.snapshotGeneration(), measurement.snapshotSequence(), measurement.capturedAt(),
+				measurement.currentMeasuredAt(), measurement.domainCurrentA(), 0.0,
+				checkpoint == null ? 0.0 : checkpoint.rawUsedAh(), checkpoint == null ? 0.0 : checkpoint.dodPercent(),
+				checkpoint == null ? 0 : checkpoint.lastDodMilestonePercent(),
+				checkpoint == null ? 0.0 : checkpoint.temperatureSum(),
+				checkpoint == null ? 0 : checkpoint.temperatureSampleCount(), checkpoint == null ? null : checkpoint.endpoint(),
+				checkpoint == null ? Map.of() : checkpoint.perCellState(), List.of(),
+				checkpoint == null ? SafetyState.CLEAR : checkpoint.effectiveSafetyState(),
+				checkpoint == null ? null : checkpoint.frozenUsedAh(),
+				checkpoint == null ? List.of() : checkpoint.safetyTriggers(), List.of(),
+				consecutiveWrongCurrentDirectionSamples);
+	}
+
 	/**
 	 * A valid but discontinuous measurement is an anchor, not an integration
 	 * interval. This prevents an Edge/worker outage from being counted as supplied
@@ -182,6 +223,13 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 	private static boolean isContinuousMeasurement(CalibrationEventConfiguration configuration,
 			CalibrationMeasurement measurement, Checkpoint checkpoint) {
 		if (checkpoint == null || !measurement.snapshotGeneration().equals(checkpoint.snapshotGeneration())) {
+			return false;
+		}
+		// Wrong-direction samples advance the ordering anchor but are deliberately not
+		// integrated. The first valid sample after such a streak must also remain an
+		// anchor; otherwise trapezoidal integration would count part of the invalid
+		// interval and inflate discharged Ah.
+		if (checkpoint.consecutiveWrongCurrentDirectionSamples() > 0) {
 			return false;
 		}
 		long elapsedMillis = measurement.currentMeasuredAt() - checkpoint.lastCurrentMeasuredAt();
@@ -239,8 +287,11 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 			int lastDodMilestonePercent, double temperatureSum, int temperatureSampleCount, Endpoint endpoint,
 			Map<Integer, PerCellState> perCellState, List<CutoffEndpoint> newCutoffEndpoints,
 			SafetyState safetyState, Double frozenUsedAh, List<SafetyTrigger> safetyTriggers,
-			List<SafetyTrigger> newSafetyTriggers) {
+			List<SafetyTrigger> newSafetyTriggers, int consecutiveWrongCurrentDirectionSamples) {
 		public Checkpoint {
+			if (consecutiveWrongCurrentDirectionSamples < 0) {
+				throw new IllegalArgumentException("consecutiveWrongCurrentDirectionSamples must not be negative");
+			}
 			perCellState = perCellState == null ? Map.of()
 					: Collections.unmodifiableMap(new LinkedHashMap<>(perCellState));
 			newCutoffEndpoints = newCutoffEndpoints == null ? List.of() : List.copyOf(newCutoffEndpoints);
@@ -255,7 +306,7 @@ public final class DischargeStageMonitor implements CalibrationStageMonitor<Disc
 			this(snapshotGeneration, snapshotSequence, lastCapturedAt, lastCurrentMeasuredAt, lastDomainCurrentA,
 					lastDeltaAh, rawUsedAh, dodPercent, lastDodMilestonePercent, temperatureSum,
 					temperatureSampleCount, endpoint, perCellState, newCutoffEndpoints, SafetyState.CLEAR, null,
-					List.of(), List.of());
+					List.of(), List.of(), 0);
 		}
 
 		SafetyState effectiveSafetyState() {

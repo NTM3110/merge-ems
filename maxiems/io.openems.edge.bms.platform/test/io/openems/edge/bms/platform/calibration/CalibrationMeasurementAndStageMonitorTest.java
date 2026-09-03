@@ -29,12 +29,17 @@ public class CalibrationMeasurementAndStageMonitorTest {
 		properties.addProperty("floatCurrentMaxA", 0.1);
 		var event = new CalibrationEventModels.WorkerEvent(1, 2, java.util.UUID.randomUUID(), "str1", configuration,
 				60, CalibrationStageType.INITIAL_CHARGE, CalibrationEventModels.StageState.ACTIVE, new JsonObject(), null,
-				null, null, 1L, 1, CalibrationEventModels.ProcessState.ACTIVE, "FINAL_SNAPSHOT", properties);
+				null, null, 1L, 1, "FLOAT_SETTLEMENT_TO_VFLOAT", CalibrationEventModels.ProcessState.ACTIVE,
+				"FINAL_SNAPSHOT", properties, null);
 		var effective = CalibrationEventWorker.configurationForEvaluation(event);
 		assertEquals(30, effective.floatStableDurationMinutes());
 		assertEquals(0.5, effective.floatVoltageToleranceV(), 0.000001);
 		assertEquals(0.1, effective.floatCurrentMaxA(), 0.000001);
 		assertEquals(configuration.floatVoltagePerCell(), effective.floatVoltagePerCell(), 0.000001);
+		var measurement = CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME,
+				-0.05, 25.0, 2.30, 2.30, 2.30);
+		assertTrue(CalibrationEventWorker.evaluate(event, measurement, measurement.capturedAt()).checkpoint()
+				instanceof FloatChargeStageMonitor.Checkpoint);
 	}
 
 	@Test
@@ -102,7 +107,9 @@ public class CalibrationMeasurementAndStageMonitorTest {
 				CalibrationStageEvaluation.PersistenceReason.DOD_MILESTONE_5_PERCENT),
 				CalibrationSamplePersistencePolicy.reasonsToPersist(milestone, persistedAt + 30_000,
 						persistedAt, false, CalibrationProcessDefinition.SamplingPolicy.PERIODIC, 30));
-		assertEquals(30, CalibrationDischargeSampling.wallClockSeconds());
+		assertEquals(30, CalibrationDischargeSampling.wallClockSeconds(CalibrationDemoTimeScale.REAL_TIME));
+		assertEquals(2,
+				CalibrationDischargeSampling.wallClockSeconds(CalibrationDemoTimeScale.DEMO_MINUTE_PER_SECOND));
 	}
 
 	@Test
@@ -383,8 +390,8 @@ public class CalibrationMeasurementAndStageMonitorTest {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var missingCell = CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME,
 				-1.0, 25.0, 2.30, 2.30);
-		var evaluation = new InspectionStageMonitor().evaluate(configuration, CalibrationStageType.BASELINE_CAPTURE,
-				missingCell, null, CalibrationTestFixtures.BASE_TIME);
+		var evaluation = new VocBaselineMonitor().evaluate(configuration, CalibrationStageType.BASELINE_CAPTURE,
+				missingCell, null, CalibrationTestFixtures.BASE_TIME, 0.1);
 		assertTrue(evaluation.blockers().contains(CalibrationBlocker.CELL_DATA_INCOMPLETE));
 		assertFalse(evaluation.blockers().contains(CalibrationBlocker.CONFIGURATION_MISMATCH));
 	}
@@ -394,11 +401,30 @@ public class CalibrationMeasurementAndStageMonitorTest {
 		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
 		var measurement = CalibrationTestFixtures.measurement(configuration, 1, CalibrationTestFixtures.BASE_TIME,
 				-0.050, 25.0, 2.30, 2.30, 2.30);
-		var evaluation = new InspectionStageMonitor().evaluate(configuration, CalibrationStageType.BASELINE_CAPTURE,
-				measurement, null, CalibrationTestFixtures.BASE_TIME);
+		var evaluation = new VocBaselineMonitor().evaluate(configuration, CalibrationStageType.BASELINE_CAPTURE,
+				measurement, null, CalibrationTestFixtures.BASE_TIME, 0.1);
 		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.FINAL_SNAPSHOT),
 				evaluation.persistenceReasons());
 		assertEquals(CalibrationStageEvaluation.Recommendation.READY_TO_COMPLETE, evaluation.recommendation());
+	}
+
+	@Test
+	public void vocCaptureWaitsForCurrentInsideAppliedDeadband() {
+		var configuration = CalibrationTestFixtures.initial(DischargeCurrentDirection.POSITIVE);
+		var currentStillFlowing = CalibrationTestFixtures.measurement(configuration, 1,
+				CalibrationTestFixtures.BASE_TIME, -0.200, 25.0, 2.30, 2.30, 2.30);
+		var waiting = new VocBaselineMonitor().evaluate(configuration, CalibrationStageType.BASELINE_CAPTURE,
+				currentStillFlowing, null, CalibrationTestFixtures.BASE_TIME, 0.05);
+		assertEquals(Recommendation.CONTINUE, waiting.recommendation());
+		assertFalse(waiting.persistenceReasons().contains(CalibrationStageEvaluation.PersistenceReason.FINAL_SNAPSHOT));
+
+		var openCircuit = CalibrationTestFixtures.measurement(configuration, 2,
+				CalibrationTestFixtures.BASE_TIME + 1_000, -0.040, 25.0, 2.30, 2.30, 2.30);
+		var captured = new VocBaselineMonitor().evaluate(configuration, CalibrationStageType.BASELINE_CAPTURE,
+				openCircuit, waiting.checkpoint(), CalibrationTestFixtures.BASE_TIME + 1_000, 0.05);
+		assertEquals(Recommendation.READY_TO_COMPLETE, captured.recommendation());
+		assertEquals(List.of(CalibrationStageEvaluation.PersistenceReason.FINAL_SNAPSHOT),
+				captured.persistenceReasons());
 	}
 
 	@Test

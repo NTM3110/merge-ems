@@ -32,7 +32,10 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteP
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfirmDischargeStoppedCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeMonitorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureActiveFloatCurrentRangeCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureActiveVocDeadbandCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventHistory;
@@ -65,7 +68,10 @@ public class CalibrationJsonApi implements JsonApi {
 	public static final String CONFIRM_DISCHARGE_STOPPED = "bms.calibration.confirmDischargeStopped";
 	public static final String CONFIGURE_DEMO_TIME_SCALE = "bms.calibration.configureDemoTimeScale";
 	public static final String CONFIGURE_DISCHARGE_SAFETY_FLOOR = "bms.calibration.configureDischargeSafetyFloor";
+	public static final String CONFIGURE_DISCHARGE_MONITOR = "bms.calibration.configureDischargeMonitor";
 	public static final String CONFIGURE_FLOAT_STABLE_POLICY = "bms.calibration.configureFloatStablePolicy";
+	public static final String CONFIGURE_ACTIVE_FLOAT_CURRENT_RANGE = "bms.calibration.configureActiveFloatCurrentRange";
+	public static final String CONFIGURE_ACTIVE_VOC_DEADBAND = "bms.calibration.configureActiveVocDeadband";
 	public static final String APPEND_EVIDENCE = "bms.calibration.appendEvidence";
 	public static final String EXECUTE_STAGE_ACTION = "bms.calibration.executeStageAction";
 	public static final String REDO_STAGE = "bms.calibration.redoStage";
@@ -152,11 +158,29 @@ public class CalibrationJsonApi implements JsonApi {
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(
 					this.service.configureDischargeSafetyFloor(configureDischargeSafetyFloorCommand(params), principal)));
 		});
+		builder.handleRequest(CONFIGURE_DISCHARGE_MONITOR, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(
+					this.service.configureDischargeMonitor(configureDischargeMonitorCommand(params), principal)));
+		});
 		builder.handleRequest(CONFIGURE_FLOAT_STABLE_POLICY, call -> {
 			var params = call.getRequest().getParams();
 			var principal = authenticate(params);
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(),
 					detail(this.service.configureFloatStablePolicy(configureFloatStablePolicyCommand(params), principal)));
+		});
+		builder.handleRequest(CONFIGURE_ACTIVE_FLOAT_CURRENT_RANGE, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(
+					this.service.configureActiveFloatCurrentRange(activeFloatCurrentRangeCommand(params), principal)));
+		});
+		builder.handleRequest(CONFIGURE_ACTIVE_VOC_DEADBAND, call -> {
+			var params = call.getRequest().getParams();
+			var principal = authenticate(params);
+			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), detail(
+					this.service.configureActiveVocDeadband(activeVocDeadbandCommand(params), principal)));
 		});
 		builder.handleRequest(APPEND_EVIDENCE, call -> {
 			var params = call.getRequest().getParams();
@@ -309,6 +333,13 @@ public class CalibrationJsonApi implements JsonApi {
 				requiredPositiveNumber(params, "safetyFloorVoltagePerCell"));
 	}
 
+	static ConfigureDischargeMonitorCommand configureDischargeMonitorCommand(JsonObject params) {
+		return new ConfigureDischargeMonitorCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
+				requiredPositiveNumber(params, "safetyFloorVoltagePerCell"),
+				requiredPositiveInt(params, DischargeStageMonitor.MAX_WRONG_CURRENT_DIRECTION_SAMPLES_PROPERTY));
+	}
+
 	static ConfigureFloatStablePolicyCommand configureFloatStablePolicyCommand(JsonObject params) {
 		return new ConfigureFloatStablePolicyCommand(requiredLong(params, "calibrationEventId"),
 				requiredLong(params, "calibrationStageId"), requiredLong(params, "expectedEventVersion"),
@@ -316,6 +347,21 @@ public class CalibrationJsonApi implements JsonApi {
 				requiredPositiveNumber(params, "floatVoltageToleranceV"),
 				requiredNonNegativeNumber(params, "floatCurrentMinA"),
 				requiredNonNegativeNumber(params, "floatCurrentMaxA"));
+	}
+
+	static ConfigureActiveFloatCurrentRangeCommand activeFloatCurrentRangeCommand(JsonObject params) {
+		return new ConfigureActiveFloatCurrentRangeCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "calibrationProcessId"),
+				requiredInt(params, "processAttemptNumber"), requiredLong(params, "expectedEventVersion"),
+				requiredNonNegativeNumber(params, "floatCurrentMinA"),
+				requiredNonNegativeNumber(params, "floatCurrentMaxA"), requiredString(params, "reason"));
+	}
+
+	static ConfigureActiveVocDeadbandCommand activeVocDeadbandCommand(JsonObject params) {
+		return new ConfigureActiveVocDeadbandCommand(requiredLong(params, "calibrationEventId"),
+				requiredLong(params, "calibrationStageId"), requiredLong(params, "calibrationProcessId"),
+				requiredInt(params, "processAttemptNumber"), requiredLong(params, "expectedEventVersion"),
+				requiredNonNegativeNumber(params, "vocCurrentDeadbandA"), requiredString(params, "reason"));
 	}
 
 	static ManualEvidenceCommand evidenceCommand(JsonObject params) {

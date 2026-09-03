@@ -18,7 +18,10 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.CompleteP
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfirmDischargeStoppedCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDemoTimeScaleCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeSafetyFloorCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureDischargeMonitorCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureFloatStablePolicyCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureActiveFloatCurrentRangeCommand;
+import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ConfigureActiveVocDeadbandCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeleteDraftCommand;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.DeletedEvent;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventDetail;
@@ -116,9 +119,12 @@ public class CalibrationEventService {
 		requireOperator(principal);
 		this.strings.reconcile();
 		var definition = definition(stringIndex);
+		var cutoffVoltagePerCell = eventType == CalibrationEventType.INITIAL_BASELINE
+				? CalibrationEventConfiguration.initialBaselineCutoffVoltagePerCell(dischargeMethod)
+				: definition.cutoffVoltage();
 		var configuration = new CalibrationEventConfiguration(eventType, definition.stringKey(),
 				definition.cellCount(), definition.capacityAh(), definition.capacityAh(), null,
-				definition.cutoffVoltage(), definition.floatVoltage(), definition.boostVoltage(), currentDirection,
+				cutoffVoltagePerCell, definition.floatVoltage(), definition.boostVoltage(), currentDirection,
 				CalibrationEventConfiguration.CURRENT_MAPPING_VERSION, floatCoefficient, boostCoefficient,
 				CalibrationEventConfiguration.CURRENT_DEADBAND_A,
 				CalibrationEventConfiguration.SAMPLE_INTERVAL_SECONDS,
@@ -131,7 +137,7 @@ public class CalibrationEventService {
 				chargeCurrentLimitA == null ? CalibrationEventConfiguration.defaultChargeCurrentLimitA(definition.capacityAh())
 						: chargeCurrentLimitA,
 				safetyFloorVoltagePerCell == null
-						? CalibrationEventConfiguration.defaultSafetyFloorVoltagePerCell(definition.cutoffVoltage())
+						? CalibrationEventConfiguration.defaultSafetyFloorVoltagePerCell(cutoffVoltagePerCell)
 						: safetyFloorVoltagePerCell);
 		return createFromSynchronizedString(new CreateCommand(definition.id(), configuration, referenceEventId,
 				principal));
@@ -207,10 +213,28 @@ public class CalibrationEventService {
 		return withActions(this.store.configureDischargeSafetyFloor(command, principal));
 	}
 
+	public EventDetail configureDischargeMonitor(ConfigureDischargeMonitorCommand command,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.configureDischargeMonitor(command, principal));
+	}
+
 	public EventDetail configureFloatStablePolicy(ConfigureFloatStablePolicyCommand command,
 			AuthenticatedPrincipal principal) throws SQLException {
 		requireOperator(principal);
 		return withActions(this.store.configureFloatStablePolicy(command, principal));
+	}
+
+	public EventDetail configureActiveFloatCurrentRange(ConfigureActiveFloatCurrentRangeCommand command,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.configureActiveFloatCurrentRange(command, principal));
+	}
+
+	public EventDetail configureActiveVocDeadband(ConfigureActiveVocDeadbandCommand command,
+			AuthenticatedPrincipal principal) throws SQLException {
+		requireOperator(principal);
+		return withActions(this.store.configureActiveVocDeadband(command, principal));
 	}
 
 	public EventDetail appendEvidence(ManualEvidenceCommand command, AuthenticatedPrincipal principal)
@@ -254,9 +278,12 @@ public class CalibrationEventService {
 
 	private static void validateConfigurationSnapshot(CalibrationEventConfiguration configuration,
 			io.openems.edge.bms.platform.strings.StringModels.Definition definition) {
+		var expectedCutoffVoltagePerCell = configuration.eventType() == CalibrationEventType.INITIAL_BASELINE
+				? CalibrationEventConfiguration.initialBaselineCutoffVoltagePerCell(configuration.dischargeMethod())
+				: definition.cutoffVoltage();
 		if (configuration.cellCount() != definition.cellCount()
 				|| Double.compare(configuration.ratedCapacityAh(), definition.capacityAh()) != 0
-				|| Double.compare(configuration.cutoffVoltagePerCell(), definition.cutoffVoltage()) != 0
+				|| Double.compare(configuration.cutoffVoltagePerCell(), expectedCutoffVoltagePerCell) != 0
 				|| Double.compare(configuration.floatVoltagePerCell(), definition.floatVoltage()) != 0
 				|| Double.compare(configuration.boostVoltagePerCell(), definition.boostVoltage()) != 0) {
 			throw new IllegalArgumentException("Calibration configuration does not match the current string definition");

@@ -29,7 +29,11 @@ final class CalibrationTestFixtures {
 	private static CalibrationEventConfiguration configuration(CalibrationEventType eventType,
 			DischargeCurrentDirection direction, DischargeMethod method, DischargeEndpointMode endpointMode,
 			Double targetDod) {
-		return new CalibrationEventConfiguration(eventType, "str1", 3, 100.0, 100.0, 90.0, 1.85, 2.30, 2.45,
+		var cutoffVoltagePerCell = eventType == CalibrationEventType.INITIAL_BASELINE
+				? CalibrationEventConfiguration.initialBaselineCutoffVoltagePerCell(method)
+				: 1.85;
+		return new CalibrationEventConfiguration(eventType, "str1", 3, 100.0, 100.0, 90.0,
+				cutoffVoltagePerCell, 2.30, 2.45,
 				direction, 7, -3.3, -5.0, 0.20, 10, 60, method, endpointMode, targetDod, 0.100,
 				0.200, 0.300, "manufacturer-floor-v1");
 	}
