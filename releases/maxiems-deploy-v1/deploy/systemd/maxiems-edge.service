@@ -1,0 +1,21 @@
+[Unit]
+Description=MaxiEMS OpenEMS Edge
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=openems
+Group=openems
+WorkingDirectory=/opt/maxiems/current
+EnvironmentFile=-/etc/maxiems/maxiems.env
+ExecStart=/usr/bin/java -Dorg.osgi.framework.storage=/var/lib/maxiems/osgi -Dosgi.clean=true -Dfelix.cm.dir=/etc/maxiems/config -Dorg.apache.felix.eventadmin.Timeout=0 -Dorg.apache.felix.http.host=localhost -Dopenems.data.dir=/var/lib/maxiems -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/var/lib/maxiems -XX:+ExitOnOutOfMemoryError -jar /opt/maxiems/current/edge/openems-edge.jar
+SuccessExitStatus=143
+Restart=always
+RestartSec=10
+WatchdogSec=180
+TimeoutStopSec=180
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

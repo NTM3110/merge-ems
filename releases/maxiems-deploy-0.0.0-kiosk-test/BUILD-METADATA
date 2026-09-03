@@ -1,0 +1,6 @@
+version=0.0.0-kiosk-test
+git_revision=0b75c0cbbe6bb605bfb642b8f8f74dab51b5776b
+built_at_utc=2026-07-28T07:21:49Z
+edge_build_command=./gradlew buildEdge --no-daemon
+ui_build_command=VITE_OPENEMS_WS_URL=ws://localhost:8085 npm run build
+ui_websocket_url=ws://localhost:8085

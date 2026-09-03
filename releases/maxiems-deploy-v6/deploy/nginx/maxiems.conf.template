@@ -1,0 +1,13 @@
+# Managed by MaxiEMS. Installed as /etc/nginx/sites-available/maxiems.
+server {
+	listen 80 default_server;
+	listen [::]:80 default_server;
+
+	root __MAXIEMS_WEB_ROOT__;
+	index index.html;
+	server_name _;
+
+	location / {
+		try_files $uri $uri/ /index.html;
+	}
+}

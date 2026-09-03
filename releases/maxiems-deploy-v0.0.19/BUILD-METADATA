@@ -1,0 +1,8 @@
+version=v0.0.19
+git_revision=c916afa003f40188007fdfb1ce5fc677d2e12890
+built_at_utc=2026-08-26T01:40:25Z
+edge_build_command=./gradlew buildEdge --no-daemon
+ui_source=maxicom-frontend
+ui_check_command=npm run check
+ui_build_command=npm run build
+ui_websocket_url=ws(s)://browser-host/openems -> 127.0.0.1:8085

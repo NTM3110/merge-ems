@@ -1,0 +1,31 @@
+b02e859e533667c3ac0a8d0cd417e41b30a673750cec300b555325a0d044c36f  ./BUILD-METADATA
+f5380763e67c47486efa8b3ab5d71cfe2daa26dcfe5b9544cf420efa46d2ef4f  ./deploy/config-template/maxiems.env.example
+428b57bd36900675cb7aa81d3773c5c49123895f63ac852ee462e1f29a0ccddb  ./deploy/install.sh
+c5f65de6f016436756749327e430a5f1309f0509dc3e7a0e62c31ecc793fd7b1  ./deploy/kiosk/maxiems-chromium.desktop
+9f860656895e6dad508e3e0d3f365e47baa2613ad4160b253ec9bc8b02f4cf34  ./deploy/kiosk/maxiems-touch-wake.py
+62d77fe45417dacd8a6e4c086a35c5fbf1ace87e7a6472a010da24104e4791dc  ./deploy/kiosk/maxiems-touch-wake.service
+8a92dde33815f790365c67311b13d35591f3c25441b0586f98a5c7961fa29405  ./deploy/README.md
+4aa38221102cc790002312b5458220ade52b93e5b8d03cd7bf5bc5a7dcc49e8e  ./deploy/sudoers/maxiems
+7fa6f5193d58d1f456b22a5ca6a506a32e18912a801190ee1e73e7b7f38dde15  ./deploy/systemd/maxiems-edge.service
+3721e6b26c11b992e2c5874f1f0f73689bbd3ab6558bb98a7798210a9500ce0d  ./deploy/uninstall.sh
+c788dddead8baac4c430cb4af20ae4ca02655c3bb7f92ef45477b244daa708f6  ./deploy/upgrade.sh
+65ecb87f1e639f5abb18ee7a49887bd8e51c081ecae0920abc730f24b879f630  ./deploy/verify.sh
+b46e9b29fb1ce019229704d95a791c1363fabfaebebbc823e4539326f470f2e9  ./edge/openems-edge.jar
+7c6dffde9eb05b4e86db5c5b080bbc77a8d6da36c1dd2d3398c3ca3bc9d85c3e  ./helpers/maxiems-gpio
+a0f6a0b6644a3e2bb578252f622d7fa9f352b11ce3d77b7928e633976cdd2217  ./helpers/maxiems-netcfg
+855089c2b23fa83270219285bb7159fdf772b32aeb6851a75ce02baeeed83e32  ./helpers/maxiems-wifi
+3c588b75cde522990022a70ade17b3a6db7068f685ac4cb8b31a104f7e258706  ./ui/_app/env.js
+5d7c496276f1eb4b5538afbbcd0531fb4689a5c48248416c13f37fa8e9af882e  ./ui/_app/immutable/assets/style.CGi9QcCG.css
+84a6f024a4ad1b0e03bcaa060e0af1c5a6b7336f0a56efa5b9466cd903fada3d  ./ui/_app/immutable/assets/style.CN366BkX.css
+06919675fdb8d7a550597a1be7ad21e48eec899f29b540a16501095793dfcf44  ./ui/_app/immutable/bundle.DrokxrVj.js
+f33c2b0601041af2e6d1656a5332430018ab01c1284b990fc988b7b3939b88e6  ./ui/_app/version.json
+f1edd59283b13a940a1bc15e85b720e92946a2c905c5bf21af1166a8d3872557  ./ui/assets/app-config.json
+5fb92f90cffdd06ab2e8f0e9bb261a2622d3ec183c6de8cab1abdc3877db0873  ./ui/assets/config/app-config.json
+f1edd59283b13a940a1bc15e85b720e92946a2c905c5bf21af1166a8d3872557  ./ui/config/app-config.json
+86a3492514dd34968aad7e471e96382cee8672ab79047038caf2c05f0993e2a3  ./ui/Favicon_AT Energy.png
+57be3a13666c4ed07fbc242b72a83217a508ab75514f611f95948e23c2ec1a6e  ./ui/index.html
+990d7ac1e3a548933c79e7b0e3c3f397cb6e2d20e92d81287a7a237615f1c196  ./ui/MAXiCom Logo_Am ban toi.png
+601d74e6a7ddde5e28e578125ee5080bd2389b984fe615f678c1af2398aabb1c  ./ui/MAXiCom Logo.png
+601d74e6a7ddde5e28e578125ee5080bd2389b984fe615f678c1af2398aabb1c  ./ui/MAXiCom_Logo.png
+f421bdd4f9462655fb243cf5893c01a4af4cc0d8ac34e1dcee738dd342ecfae6  ./ui/network_api.py
+5eae60ed129937b16945ab9b22009e4cf363a909fdbdeefd2cdac109a04a9429  ./ui/robots.txt

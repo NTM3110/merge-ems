@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+script="$(dirname "$0")/set_gpio_output.sh"
+action="${1:-}"
+case "$action" in
+  status) printf '{"scriptPath":"%s","strings":{}}\n' "$script" ;;
+  save) body=$(cat); printf '%s\n' "$body" ;;
+  *) echo "Usage: $0 status|save" >&2; exit 2 ;;
+esac

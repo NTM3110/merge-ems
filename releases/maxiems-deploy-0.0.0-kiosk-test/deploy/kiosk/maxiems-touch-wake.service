@@ -1,0 +1,14 @@
+[Unit]
+Description=Wake MaxiEMS kiosk display on touchscreen double tap
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/bin/maxiems-touch-wake.py
+Restart=on-failure
+RestartSec=5
+Environment=DISPLAY=:0
+
+[Install]
+WantedBy=graphical-session.target

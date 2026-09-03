@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MaxiEMS Kiosk
+Comment=Open the local MaxiEMS interface in Chromium kiosk mode
+Exec=/usr/bin/chromium --kiosk --no-first-run --no-default-browser-check --disable-session-crashed-bubble http://localhost:80
+Terminal=false
+Hidden=false
+NoDisplay=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=2

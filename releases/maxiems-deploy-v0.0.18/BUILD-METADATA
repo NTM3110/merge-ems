@@ -1,0 +1,9 @@
+version=v0.0.18
+git_revision=0d8daff6dfd15252cf0586b6a3f041a12ae763fc
+built_at_utc=2026-08-25T09:19:58Z
+edge_build_command=reused verified runtime from v0.0.17
+ui_source=maxicom-bms-svelte
+ui_check_command=npm run check
+ui_build_command=npm run build
+ui_websocket_url=ws(s)://browser-host:8085
+runtime_source_version=v0.0.17

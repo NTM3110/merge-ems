@@ -1,0 +1,35 @@
+# Managed by MaxiEMS. Installed as /etc/nginx/sites-available/maxiems.
+server {
+	listen 80;
+	listen [::]:80;
+
+	root __MAXIEMS_WEB_ROOT__;
+	index index.html;
+	# Keep unrelated administrator-owned host names available while matching the
+	# local appliance by localhost, its system hostname, or an IPv4/IPv6 literal.
+	server_name localhost $hostname "~^(?:[0-9]+\.){3}[0-9]+$" "~^\[[0-9A-Fa-f:.]+\]$";
+
+	# Keep the browser endpoint same-origin. This lets the UI retain `localhost`
+	# as its appliance-local backend setting even when a technician opens the UI
+	# from another computer on the LAN.
+	location = /openems {
+		proxy_pass http://127.0.0.1:8085/;
+		proxy_http_version 1.1;
+		proxy_set_header Upgrade $http_upgrade;
+		proxy_set_header Connection "upgrade";
+		proxy_set_header Host $host;
+		proxy_read_timeout 65s;
+	}
+
+	# REST helpers use the same loopback setting and must therefore stay
+	# same-origin for LAN browsers as well.
+	location /rest/ {
+		proxy_pass http://127.0.0.1:8888;
+		proxy_set_header Host $host;
+		proxy_read_timeout 65s;
+	}
+
+	location / {
+		try_files $uri $uri/ /index.html;
+	}
+}

@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# Install or update the release containing this script. Must be run as root.
+set -euo pipefail
+
+[[ ${EUID:-$(id -u)} -eq 0 ]] || { echo 'Run as root.' >&2; exit 1; }
+release_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+metadata="$release_root/BUILD-METADATA"
+[[ -f "$metadata" ]] || { echo "Not a MaxiEMS release: $release_root" >&2; exit 2; }
+version=$(awk -F= '$1 == "version" { print $2; exit }' "$metadata")
+[[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo 'Invalid release metadata.' >&2; exit 2; }
+
+env_file=/etc/maxiems/maxiems.env
+if [[ ! -f "$env_file" ]]; then
+	install -D -m 0640 -o root -g root "$release_root/deploy/config-template/maxiems.env.example" "$env_file"
+fi
+# shellcheck disable=SC1090
+source "$env_file"
+: "${MAXIEMS_WEB_ROOT:=/var/www/html}"
+: "${MAXIEMS_DATABASE_HOST:=localhost}"
+: "${MAXIEMS_DATABASE_PORT:=5432}"
+: "${MAXIEMS_DATABASE_NAME:=maxiems}"
+: "${MAXIEMS_DATABASE_ROLE:=maxiems}"
+: "${MAXIEMS_INITIALIZE_POSTGRES:=false}"
+: "${MAXIEMS_KIOSK_USER:=admin}"
+: "${MAXIEMS_ENABLE_SWAY_KIOSK:=false}"
+[[ "$MAXIEMS_WEB_ROOT" = /* ]] || { echo 'MAXIEMS_WEB_ROOT must be absolute.' >&2; exit 2; }
+[[ "$MAXIEMS_WEB_ROOT" != *$'\n'* && "$MAXIEMS_WEB_ROOT" != *$'\r'* ]] || { echo 'MAXIEMS_WEB_ROOT must not contain newlines.' >&2; exit 2; }
+for setting in MAXIEMS_INITIALIZE_POSTGRES MAXIEMS_ENABLE_SWAY_KIOSK; do
+	[[ ${!setting} == true || ${!setting} == false ]] || { echo "$setting must be true or false." >&2; exit 2; }
+done
+
+if [[ "$MAXIEMS_ENABLE_SWAY_KIOSK" == true ]]; then
+	[[ "$MAXIEMS_KIOSK_USER" =~ ^[a-z_][a-z0-9_-]*\$?$ ]] || { echo 'MAXIEMS_KIOSK_USER is not a valid local user name.' >&2; exit 2; }
+	id -u "$MAXIEMS_KIOSK_USER" >/dev/null 2>&1 || { echo "MAXIEMS_KIOSK_USER does not exist: $MAXIEMS_KIOSK_USER" >&2; exit 2; }
+	kiosk_home=$(getent passwd "$MAXIEMS_KIOSK_USER" | cut -d: -f6)
+	kiosk_shell=$(getent passwd "$MAXIEMS_KIOSK_USER" | cut -d: -f7)
+	[[ -n "$kiosk_home" && "$kiosk_home" = /* ]] || { echo "Unable to determine home directory for $MAXIEMS_KIOSK_USER." >&2; exit 2; }
+	[[ "$kiosk_shell" == */bash ]] || { echo "MAXIEMS_KIOSK_USER must use Bash for tty1 Sway startup: $MAXIEMS_KIOSK_USER" >&2; exit 2; }
+fi
+
+remove_marker_block() {
+	local file=$1 begin=$2 end=$3
+	[[ -f "$file" ]] || return 0
+	python3 - "$file" "$begin" "$end" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+begin, end = sys.argv[2:]
+lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+result, inside = [], False
+for line in lines:
+    if line.rstrip("\n") == begin:
+        inside = True
+        continue
+    if inside and line.rstrip("\n") == end:
+        inside = False
+        continue
+    if not inside:
+        result.append(line)
+if inside:
+    raise SystemExit(f"Unterminated MaxiEMS marker in {path}")
+path.write_text("".join(result), encoding="utf-8")
+PY
+}
+
+replace_marker_block() {
+	local file=$1 begin=$2 end=$3 content=$4 owner=$5 group=$6
+	install -d -m 0700 -o "$owner" -g "$group" "$(dirname "$file")"
+	if [[ ! -e "$file" ]]; then
+		install -m 0644 -o "$owner" -g "$group" /dev/null "$file"
+		if [[ "$file" == "$kiosk_home/.bash_profile" ]]; then
+			printf '%s\n' 'if [ -f "$HOME/.bash_login" ]; then . "$HOME/.bash_login"; elif [ -f "$HOME/.profile" ]; then . "$HOME/.profile"; fi' >> "$file"
+		fi
+	fi
+	remove_marker_block "$file" "$begin" "$end"
+	{
+		[[ -s "$file" ]] && printf '\n'
+		printf '%s\n%s\n%s\n' "$begin" "$content" "$end"
+	} >> "$file"
+	chown "$owner:$group" "$file"
+}
+
+remove_legacy_gdm_configuration() {
+	local marker=/etc/maxiems/kiosk-gdm-backup backup
+	[[ -f "$marker" ]] || return 0
+	backup=$(<"$marker")
+	if [[ -f "$backup" ]]; then
+		cp -p "$backup" /etc/gdm3/custom.conf
+		rm -f "$marker"
+		echo 'Restored the GDM configuration that MaxiEMS saved before its retired kiosk setup.'
+	else
+		echo "MaxiEMS GDM backup is missing: $backup" >&2
+	fi
+}
+
+install_nginx_site() {
+	local available=/etc/nginx/sites-available/maxiems
+	local enabled=/etc/nginx/sites-enabled/maxiems
+	local default_enabled=/etc/nginx/sites-enabled/default
+	local default_marker=/etc/maxiems/nginx-default-site-link
+	local generated available_backup default_target='' enabled_target=''
+	local available_existed=false default_removed=false marker_created=false
+
+	install -d -m 0755 -o root -g root /etc/nginx/sites-available /etc/nginx/sites-enabled
+	[[ ! -e "$enabled" || -L "$enabled" ]] || { echo "Refusing to replace non-symlink Nginx site: $enabled" >&2; return 1; }
+	[[ ! -e "$default_enabled" || -L "$default_enabled" ]] || { echo "Refusing to replace non-symlink Nginx site: $default_enabled" >&2; return 1; }
+	if [[ -L "$enabled" ]]; then
+		enabled_target=$(readlink "$enabled")
+	fi
+	generated=$(mktemp /etc/nginx/sites-available/.maxiems.XXXXXX)
+	available_backup=$(mktemp /etc/nginx/sites-available/.maxiems-backup.XXXXXX)
+	if [[ -f "$available" ]]; then
+		cp -p "$available" "$available_backup"
+		available_existed=true
+	fi
+	python3 - "$target/deploy/nginx/maxiems.conf.template" "$generated" "$MAXIEMS_WEB_ROOT" <<'PY'
+import pathlib
+import sys
+
+source, destination, web_root = map(pathlib.Path, sys.argv[1:])
+escaped_root = str(web_root).replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+template = source.read_text(encoding="utf-8")
+if template.count("__MAXIEMS_WEB_ROOT__") != 1:
+    raise SystemExit("Nginx template must contain exactly one web-root placeholder")
+config = template.replace("__MAXIEMS_WEB_ROOT__", f'"{escaped_root}"')
+destination.write_text(config, encoding="utf-8")
+PY
+	chown root:root "$generated"
+	chmod 0644 "$generated"
+	mv -f "$generated" "$available"
+	ln -sfn /etc/nginx/sites-available/maxiems "$enabled"
+	if [[ -L "$default_enabled" ]]; then
+		default_target=$(readlink "$default_enabled")
+		if [[ -f "$default_marker" ]]; then
+			[[ $(<"$default_marker") == "$default_target" ]] || {
+				echo "Refusing to disable a changed Nginx default site: $default_enabled" >&2
+				if [[ "$available_existed" == true ]]; then cp -p "$available_backup" "$available"; else rm -f "$available"; fi
+				if [[ -n "$enabled_target" ]]; then ln -sfn "$enabled_target" "$enabled"; else rm -f "$enabled"; fi
+				rm -f "$available_backup"
+				return 1
+			}
+		else
+			printf '%s\n' "$default_target" > "$default_marker"
+			chown root:root "$default_marker"
+			chmod 0600 "$default_marker"
+			marker_created=true
+		fi
+		rm -f "$default_enabled"
+		default_removed=true
+	fi
+	if ! nginx -t; then
+		echo 'Nginx validation failed; restoring the previous site configuration.' >&2
+		if [[ "$available_existed" == true ]]; then cp -p "$available_backup" "$available"; else rm -f "$available"; fi
+		if [[ -n "$enabled_target" ]]; then ln -sfn "$enabled_target" "$enabled"; else rm -f "$enabled"; fi
+		if [[ "$default_removed" == true ]]; then ln -sfn "$default_target" "$default_enabled"; fi
+		if [[ "$marker_created" == true ]]; then rm -f "$default_marker"; fi
+		rm -f "$available_backup"
+		nginx -t || true
+		return 1
+	fi
+	rm -f "$available_backup"
+}
+
+install_sway_kiosk() {
+	local kiosk_group bash_profile sway_config include_file startup_block
+	kiosk_group=$(id -gn "$MAXIEMS_KIOSK_USER")
+	bash_profile="$kiosk_home/.bash_profile"
+	sway_config="$kiosk_home/.config/sway/config"
+	include_file="$kiosk_home/.config/sway/config.d/maxiems-kiosk.conf"
+
+	command -v sway >/dev/null 2>&1 && command -v chromium >/dev/null 2>&1 || {
+		apt-get update
+		apt-get install -y sway chromium
+	}
+	install -d -m 0700 -o "$MAXIEMS_KIOSK_USER" -g "$kiosk_group" "$(dirname "$include_file")"
+	install -m 0644 -o "$MAXIEMS_KIOSK_USER" -g "$kiosk_group" "$target/deploy/kiosk/maxiems-sway-kiosk.conf" "$include_file"
+
+	startup_block=$'if [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ]; then\n\tsetterm -blank 0 -powerdown 0 -powersave off </dev/tty1 || true\n\texec sway\nfi'
+	replace_marker_block "$bash_profile" '# >>> MaxiEMS Sway kiosk >>>' '# <<< MaxiEMS Sway kiosk <<<' "$startup_block" "$MAXIEMS_KIOSK_USER" "$kiosk_group"
+	if [[ ! -f "$sway_config" ]]; then
+		install -d -m 0700 -o "$MAXIEMS_KIOSK_USER" -g "$kiosk_group" "$(dirname "$sway_config")"
+		printf 'include /etc/sway/config\n' > "$sway_config"
+		chown "$MAXIEMS_KIOSK_USER:$kiosk_group" "$sway_config"
+		chmod 0644 "$sway_config"
+	fi
+	replace_marker_block "$sway_config" '# >>> MaxiEMS Sway kiosk >>>' '# <<< MaxiEMS Sway kiosk <<<' 'include ~/.config/sway/config.d/maxiems-kiosk.conf' "$MAXIEMS_KIOSK_USER" "$kiosk_group"
+
+	install -d -m 0755 -o root -g root /etc/systemd/system/getty@tty1.service.d /etc/systemd/logind.conf.d
+	cat > /etc/systemd/system/getty@tty1.service.d/90-maxiems-autologin.conf <<EOF
+# Managed by MaxiEMS. Removed by deploy/uninstall.sh.
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin $MAXIEMS_KIOSK_USER --noclear %I \$TERM
+Type=idle
+EOF
+	cat > /etc/systemd/logind.conf.d/90-maxiems-kiosk.conf <<'EOF'
+# Managed by MaxiEMS. Keep tty1 and the Sway output available for the kiosk.
+[Login]
+IdleAction=ignore
+HandleLidSwitch=ignore
+HandleLidSwitchDocked=ignore
+EOF
+}
+
+remove_sway_kiosk_assets() {
+	local kiosk_group bash_profile sway_config
+	rm -f /etc/systemd/system/getty@tty1.service.d/90-maxiems-autologin.conf /etc/systemd/logind.conf.d/90-maxiems-kiosk.conf
+	id -u "$MAXIEMS_KIOSK_USER" >/dev/null 2>&1 || return 0
+	kiosk_home=$(getent passwd "$MAXIEMS_KIOSK_USER" | cut -d: -f6)
+	[[ -n "$kiosk_home" && "$kiosk_home" = /* ]] || return 0
+	kiosk_group=$(id -gn "$MAXIEMS_KIOSK_USER")
+	bash_profile="$kiosk_home/.bash_profile"
+	sway_config="$kiosk_home/.config/sway/config"
+	remove_marker_block "$bash_profile" '# >>> MaxiEMS Sway kiosk >>>' '# <<< MaxiEMS Sway kiosk <<<'
+	remove_marker_block "$sway_config" '# >>> MaxiEMS Sway kiosk >>>' '# <<< MaxiEMS Sway kiosk <<<'
+	rm -f "$kiosk_home/.config/sway/config.d/maxiems-kiosk.conf"
+	chown "$MAXIEMS_KIOSK_USER:$kiosk_group" "$bash_profile" "$sway_config" 2>/dev/null || true
+}
+
+if ! id -u openems >/dev/null 2>&1; then
+	useradd --system --home-dir /var/lib/maxiems --shell /usr/sbin/nologin --user-group openems
+fi
+command -v java >/dev/null 2>&1 && command -v nginx >/dev/null 2>&1 || {
+	apt-get update
+	apt-get install -y openjdk-21-jre-headless nginx
+}
+getent group dialout >/dev/null 2>&1 && usermod -a -G dialout openems
+chown root:openems "$env_file"
+chmod 0640 "$env_file"
+install -d -m 0750 -o root -g openems /etc/maxiems
+# Felix ConfigAdmin persists runtime updates beside the provisioned files.
+install -d -m 0770 -o root -g openems /etc/maxiems/config
+
+# A portable release never contains site runtime configuration. Seed only a
+# genuinely empty ConfigAdmin directory; reruns and upgrades preserve every
+# existing file, including bridge changes made through the UI.
+shopt -s nullglob dotglob
+config_entries=(/etc/maxiems/config/*)
+shopt -u nullglob dotglob
+if (( ${#config_entries[@]} == 0 )); then
+	cp -a "$release_root/deploy/config-seed/." /etc/maxiems/config/
+	chown -R root:openems /etc/maxiems/config
+	find /etc/maxiems/config -type d -exec chmod 0770 {} +
+	find /etc/maxiems/config -type f -exec chmod 0660 {} +
+	echo 'Seeded three serial bridges and dual WAN mapping; no BMS strings were created.'
+else
+	echo 'Preserving existing MaxiEMS runtime configuration; first-install seeds were not applied.'
+fi
+install -d -m 0750 -o openems -g openems /var/lib/maxiems /var/log/maxiems
+install -d -m 0755 -o root -g root /opt/maxiems/releases
+
+target=/opt/maxiems/releases/$version
+if [[ ! -d "$target" ]]; then
+	install -d -m 0755 -o root -g root "$target"
+	cp -a "$release_root/." "$target/"
+	chown -R root:root "$target"
+	chmod -R go-w "$target"
+fi
+ln -sfn "$target" /opt/maxiems/current
+
+for helper in maxiems-netcfg maxiems-wifi maxiems-gpio; do
+	install -m 0750 -o root -g openems "$target/helpers/$helper" "/usr/local/sbin/$helper"
+done
+# Validate the candidate before replacing the active sudoers policy. A malformed
+# release must not leave sudo unusable even though install exits immediately.
+visudo -cf "$target/deploy/sudoers/maxiems" >/dev/null
+install -m 0440 -o root -g root "$target/deploy/sudoers/maxiems" /etc/sudoers.d/maxiems
+visudo -cf /etc/sudoers.d/maxiems >/dev/null
+install -m 0644 -o root -g root "$target/deploy/systemd/maxiems-edge.service" /etc/systemd/system/maxiems-edge.service
+
+remove_legacy_gdm_configuration
+if [[ "$MAXIEMS_ENABLE_SWAY_KIOSK" == true ]]; then
+	install_sway_kiosk
+else
+	remove_sway_kiosk_assets
+fi
+
+install -d -m 0755 -o root -g root "$MAXIEMS_WEB_ROOT"
+cp -a "$target/ui/." "$MAXIEMS_WEB_ROOT/"
+install_nginx_site
+
+if [[ "$MAXIEMS_INITIALIZE_POSTGRES" == true ]]; then
+	command -v psql >/dev/null || { echo 'psql is required for PostgreSQL initialization.' >&2; exit 1; }
+	runuser -u postgres -- psql -v ON_ERROR_STOP=1 -d postgres -v role="$MAXIEMS_DATABASE_ROLE" -v database="$MAXIEMS_DATABASE_NAME" <<'SQL'
+SELECT format('CREATE ROLE %I LOGIN', :'role') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role') \gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'database', :'role') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'database') \gexec
+SQL
+fi
+
+systemctl daemon-reload
+if [[ "$MAXIEMS_ENABLE_SWAY_KIOSK" == true ]]; then
+	systemctl reload systemd-logind.service || true
+	systemctl restart getty@tty1.service
+else
+	systemctl reload systemd-logind.service || true
+	systemctl try-restart getty@tty1.service || true
+fi
+systemctl enable nginx.service
+if systemctl is-active --quiet nginx.service; then
+	systemctl reload nginx.service
+else
+	systemctl start nginx.service
+fi
+site_config_ready=true
+for required_config in \
+	/etc/maxiems/config/io/openems/edge/bms/platform/persistence/BmsDatabaseImpl.config \
+	/etc/maxiems/config/io/openems/edge/bms/platform/auth/PlatformAuthenticationServiceImpl.config; do
+	[[ -f "$required_config" ]] || site_config_ready=false
+done
+shopt -s nullglob
+websocket_configs=(/etc/maxiems/config/Controller/Api/Websocket/*.config)
+shopt -u nullglob
+(( ${#websocket_configs[@]} > 0 )) || site_config_ready=false
+systemctl enable maxiems-edge.service
+if [[ "$site_config_ready" == true ]]; then
+	systemctl restart maxiems-edge.service
+else
+	systemctl stop maxiems-edge.service 2>/dev/null || true
+	echo 'Edge was left stopped: provision PostgreSQL, authentication bootstrap, and WebSocket Felix configuration, then start maxiems-edge.service.' >&2
+fi
+for service in ${MAXIEMS_OPTIONAL_SERVICES:-}; do
+	systemctl try-restart "$service" || true
+done
+echo "Installed MaxiEMS $version. Configure BMS strings through the authenticated UI after site provisioning. GPIO alarms remain non-functional."

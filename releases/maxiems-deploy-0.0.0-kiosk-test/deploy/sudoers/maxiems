@@ -1,0 +1,3 @@
+# Edge may invoke only the audited, root-owned maintenance helpers. Do not grant
+# openems a shell, package-manager, or unrestricted nmcli access.
+openems ALL=(root) NOPASSWD: /usr/local/sbin/maxiems-netcfg *, /usr/local/sbin/maxiems-wifi status, /usr/local/sbin/maxiems-wifi scan, /usr/local/sbin/maxiems-wifi connect *, /usr/local/sbin/maxiems-gpio status, /usr/local/sbin/maxiems-gpio save

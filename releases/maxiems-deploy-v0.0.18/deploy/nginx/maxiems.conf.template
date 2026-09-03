@@ -1,0 +1,15 @@
+# Managed by MaxiEMS. Installed as /etc/nginx/sites-available/maxiems.
+server {
+	listen 80;
+	listen [::]:80;
+
+	root __MAXIEMS_WEB_ROOT__;
+	index index.html;
+	# Keep unrelated administrator-owned host names available while matching the
+	# local appliance by localhost, its system hostname, or an IPv4/IPv6 literal.
+	server_name localhost $hostname "~^(?:[0-9]+\.){3}[0-9]+$" "~^\[[0-9A-Fa-f:.]+\]$";
+
+	location / {
+		try_files $uri $uri/ /index.html;
+	}
+}

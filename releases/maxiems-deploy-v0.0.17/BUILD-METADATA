@@ -1,0 +1,6 @@
+version=v0.0.17
+git_revision=03401daaa1a9adf0caa9b5f5d7fb222b818556a9
+built_at_utc=2026-08-06T07:16:32Z
+edge_build_command=./gradlew buildEdge --no-daemon
+ui_build_command=npm run build
+ui_websocket_url=ws(s)://browser-host:8085
