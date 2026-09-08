@@ -14,14 +14,23 @@ import com.ghgande.j2mod.modbus.procimg.Register;
 import com.ghgande.j2mod.modbus.procimg.SimpleInputRegister;
 
 import io.openems.edge.bms.core.calculation.BmsStringSnapshot;
+import io.openems.edge.bms.core.monitoring.BmsMonitoringFrame;
+import io.openems.edge.bms.core.monitoring.BmsMonitoringModbusMap;
 
 /** Process image which deliberately implements input registers only (FC4). */
 public class BmsModbusProcessImage implements ProcessImage {
 	private static final int MAX_READ_COUNT = 125;
 	private final Supplier<Map<Integer, BmsStringSnapshot>> snapshots;
+	private final Supplier<Map<Integer, BmsMonitoringFrame>> monitoringFrames;
 
 	public BmsModbusProcessImage(Supplier<Map<Integer, BmsStringSnapshot>> snapshots) {
+		this(snapshots, Map::of);
+	}
+
+	public BmsModbusProcessImage(Supplier<Map<Integer, BmsStringSnapshot>> snapshots,
+			Supplier<Map<Integer, BmsMonitoringFrame>> monitoringFrames) {
 		this.snapshots = snapshots;
+		this.monitoringFrames = monitoringFrames;
 	}
 
 	@Override
@@ -34,18 +43,42 @@ public class BmsModbusProcessImage implements ProcessImage {
 		if (stringIndex < 1 || stringIndex != endStringIndex) {
 			throw new IllegalAddressException("Input register range crosses string blocks");
 		}
-		var snapshots = this.snapshots.get();
-		if (!snapshots.containsKey(stringIndex)) {
-			throw new IllegalAddressException("String " + stringIndex + " is not configured");
-		}
-		var snapshot = BmsModbusRegisterMapper.snapshot(snapshots, stringIndex);
 		var blockOffset = offset % BmsModbusRegisterMapper.STRING_STRIDE;
+		var firstAddress = blockOffset + 1;
+		var lastAddress = firstAddress + count - 1;
+		var monitoring = BmsMonitoringModbusMap.isMonitoringAddress(firstAddress)
+				&& BmsMonitoringModbusMap.isMonitoringAddress(lastAddress);
+		if (BmsMonitoringModbusMap.isMonitoringAddress(firstAddress) != monitoring
+				|| BmsMonitoringModbusMap.isMonitoringAddress(lastAddress) != monitoring) {
+			throw new IllegalAddressException("Input register range crosses register contracts");
+		}
+
 		var result = new InputRegister[count];
 		try {
-			for (var i = 0; i < count; i++) {
-				var value = snapshot == null ? BmsModbusRegisterMapper.UNAVAILABLE
-						: BmsModbusRegisterMapper.registerFor(snapshot, blockOffset + i);
-				result[i] = new SimpleInputRegister(value);
+			if (monitoring) {
+				var frames = this.monitoringFrames.get();
+				if (!frames.containsKey(stringIndex)) {
+					throw new IllegalAddressException("Monitoring provider for string " + stringIndex + " is not configured");
+				}
+				// Capture one immutable frame reference for the complete FC4 request.
+				var registers = BmsMonitoringModbusMap.registers(frames.get(stringIndex));
+				for (var i = 0; i < count; i++) {
+					var value = registers.get(firstAddress + i);
+					if (value == null) throw new IllegalArgumentException("Unsupported BMS monitoring address "
+							+ (firstAddress + i));
+					result[i] = new SimpleInputRegister(value);
+				}
+			} else {
+				var snapshots = this.snapshots.get();
+				if (!snapshots.containsKey(stringIndex)) {
+					throw new IllegalAddressException("String " + stringIndex + " is not configured");
+				}
+				var snapshot = BmsModbusRegisterMapper.snapshot(snapshots, stringIndex);
+				for (var i = 0; i < count; i++) {
+					var value = snapshot == null ? BmsModbusRegisterMapper.UNAVAILABLE
+							: BmsModbusRegisterMapper.registerFor(snapshot, blockOffset + i);
+					result[i] = new SimpleInputRegister(value);
+				}
 			}
 		} catch (IllegalArgumentException e) {
 			throw new IllegalAddressException(e.getMessage());

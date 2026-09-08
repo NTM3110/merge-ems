@@ -24,6 +24,8 @@ import com.ghgande.j2mod.modbus.slave.ModbusSlaveFactory;
 
 import io.openems.edge.bms.core.calculation.BmsStringCalculator;
 import io.openems.edge.bms.core.calculation.BmsStringSnapshot;
+import io.openems.edge.bms.core.monitoring.BmsMonitoringDataProvider;
+import io.openems.edge.bms.core.monitoring.BmsMonitoringFrame;
 import io.openems.edge.common.component.AbstractOpenemsComponent;
 import io.openems.edge.common.component.OpenemsComponent;
 import io.openems.edge.controller.api.Controller;
@@ -35,7 +37,9 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent impleme
 	private static final Logger LOG = LoggerFactory.getLogger(ControllerBmsModbusTcpImpl.class);
 	private static final Pattern CALCULATOR_ID = Pattern.compile("ctrlBmsHuasuCalc-str(\\d+)");
 	private final Map<Integer, BmsStringCalculator> calculators = new ConcurrentHashMap<>();
-	private final BmsModbusProcessImage processImage = new BmsModbusProcessImage(this::snapshots);
+	private final Map<BmsMonitoringDataProvider, Integer> monitoringProviders = new ConcurrentHashMap<>();
+	private final BmsModbusProcessImage processImage = new BmsModbusProcessImage(this::snapshots,
+			this::monitoringFrames);
 	private ModbusSlave slave;
 
 	public ControllerBmsModbusTcpImpl() {
@@ -69,6 +73,16 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent impleme
 
 	protected void removeCalculator(BmsStringCalculator calculator) {
 		this.calculators.values().removeIf(value -> value == calculator);
+	}
+
+	@Reference(service = BmsMonitoringDataProvider.class, cardinality = MULTIPLE, policy = DYNAMIC)
+	protected void addMonitoringProvider(BmsMonitoringDataProvider provider) {
+		var matcher = Pattern.compile("str(\\d+)").matcher(provider.stringKey());
+		if (matcher.matches()) this.monitoringProviders.put(provider, Integer.parseInt(matcher.group(1)));
+	}
+
+	protected void removeMonitoringProvider(BmsMonitoringDataProvider provider) {
+		this.monitoringProviders.remove(provider);
 	}
 
 	/** The listener is event-driven; controller scheduling must not poll BMS data. */
@@ -110,6 +124,25 @@ public class ControllerBmsModbusTcpImpl extends AbstractOpenemsComponent impleme
 		this.calculators.forEach((index, calculator) -> {
 			result.put(index, calculator.latestSnapshot());
 		});
+		return result;
+	}
+
+	Map<Integer, BmsMonitoringFrame> monitoringFrames() {
+		var result = new HashMap<Integer, BmsMonitoringFrame>();
+		var ambiguous = new java.util.HashSet<Integer>();
+		this.monitoringProviders.forEach((provider, index) -> {
+			if (result.containsKey(index)) {
+				ambiguous.add(index);
+				return;
+			}
+			var frame = provider.latestFrame();
+			if (frame != null && !provider.stringKey().equals(frame.stringKey())) {
+				ambiguous.add(index);
+				return;
+			}
+			result.put(index, frame);
+		});
+		ambiguous.forEach(result::remove);
 		return result;
 	}
 }

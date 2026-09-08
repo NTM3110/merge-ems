@@ -33,6 +33,7 @@ public class BmsStringLifecycle {
 	private static final String TA_FACTORY = "BMS.Huasu.TA";
 	private static final String TC_FACTORY = "BMS.Huasu.TC";
 	private static final String CALCULATOR_FACTORY = "Controller.BmsHuasuTc.BulkCreator";
+	private static final String MONITORING_FACTORY = "Controller.Bms.Monitoring";
 	private static final int TC_UNIT_ID = 206;
 	private static final Pattern TC_ID = Pattern.compile("bmsHuasuTc-str(\\d+)");
 
@@ -73,6 +74,9 @@ public class BmsStringLifecycle {
 			var calculator = this.configurationAdmin.createFactoryConfiguration(CALCULATOR_FACTORY, "?");
 			created.add(calculator);
 			calculator.update(calculatorProperties(definition));
+			var monitoring = this.configurationAdmin.createFactoryConfiguration(MONITORING_FACTORY, "?");
+			created.add(monitoring);
+			monitoring.update(monitoringProperties(definition, true));
 			this.readinessDiagnostics.configAdminCompleted(definition.stringIndex());
 			return definition;
 		} catch (Exception e) {
@@ -129,6 +133,8 @@ public class BmsStringLifecycle {
 				definition.bridgeId(), TC_UNIT_ID, true));
 		var calculatorId = "ctrlBmsHuasuCalc-" + definition.id();
 		desired.put(calculatorId, new DesiredConfiguration(CALCULATOR_FACTORY, calculatorId, null, null, 0, false));
+		var monitoringId = "ctrlBmsMonitoring-" + definition.id();
+		desired.put(monitoringId, new DesiredConfiguration(MONITORING_FACTORY, monitoringId, null, null, 0, false));
 
 		var retained = new LinkedHashSet<String>();
 		var updates = new ArrayList<ConfigurationMutation>();
@@ -153,7 +159,7 @@ public class BmsStringLifecycle {
 				continue;
 			}
 			retained.add(entry.getKey());
-			var expected = this.desiredProperties(primary, entry.getValue(), definition);
+			var expected = this.desiredProperties(primary, entry.getValue(), definition, false);
 			if (!propertiesMatch(primary.getProperties(), expected)) {
 				var merged = copyProperties(primary.getProperties());
 				putAll(merged, expected);
@@ -170,8 +176,11 @@ public class BmsStringLifecycle {
 	}
 
 	private Dictionary<String, Object> desiredProperties(Configuration configuration, DesiredConfiguration desired,
-			Definition definition) {
+			Definition definition, boolean includeMonitoringDirectionDefault) {
 		if (CALCULATOR_FACTORY.equals(desired.factoryPid())) return calculatorProperties(definition);
+		if (MONITORING_FACTORY.equals(desired.factoryPid())) {
+			return monitoringProperties(definition, includeMonitoringDirectionDefault);
+		}
 		var properties = componentProperties(configuration.getPid(), desired.id(), desired.alias(), desired.bridgeId(),
 				desired.unitId());
 		if (desired.metadata()) putMetadata(properties, definition);
@@ -191,7 +200,7 @@ public class BmsStringLifecycle {
 			for (var desired : plan.creates()) {
 				var configuration = this.configurationAdmin.createFactoryConfiguration(desired.factoryPid(), "?");
 				created.add(configuration);
-				configuration.update(this.desiredProperties(configuration, desired, plan.definition()));
+				configuration.update(this.desiredProperties(configuration, desired, plan.definition(), true));
 			}
 			for (var configuration : plan.deletes()) {
 				var snapshot = new DeletedConfiguration(configuration.getFactoryPid(),
@@ -258,8 +267,10 @@ public class BmsStringLifecycle {
 		var id = "str" + stringIndex;
 		var filter = "(&(|(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + TA_FACTORY
 				+ ")(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + TC_FACTORY
-				+ ")(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + CALCULATOR_FACTORY + "))(|(id=bmsHuasuTa-" + id
-				+ "-cell*)(id=bmsHuasuTc-" + id + ")(id=ctrlBmsHuasuCalc-" + id + ")))";
+				+ ")(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + CALCULATOR_FACTORY
+				+ ")(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + MONITORING_FACTORY + "))(|(id=bmsHuasuTa-" + id
+				+ "-cell*)(id=bmsHuasuTc-" + id + ")(id=ctrlBmsHuasuCalc-" + id
+				+ ")(id=ctrlBmsMonitoring-" + id + ")))";
 		var configurations = this.configurationAdmin.listConfigurations(filter);
 		return configurations == null ? new Configuration[0] : configurations;
 	}
@@ -295,6 +306,7 @@ public class BmsStringLifecycle {
 		if (configurations == null || configurations.length == 0) {
 			var calculator = this.configurationAdmin.createFactoryConfiguration(CALCULATOR_FACTORY, "?");
 			calculator.update(calculatorProperties(definition));
+			this.reconcileMonitoring(definition);
 			return;
 		}
 
@@ -310,6 +322,27 @@ public class BmsStringLifecycle {
 		for (var i = 1; i < configurations.length; i++) {
 			configurations[i].delete();
 		}
+		this.reconcileMonitoring(definition);
+	}
+
+	private void reconcileMonitoring(Definition definition) throws Exception {
+		var monitoringId = "ctrlBmsMonitoring-" + definition.id();
+		var filter = "(&(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + MONITORING_FACTORY + ")(id="
+				+ monitoringId + "))";
+		var configurations = this.configurationAdmin.listConfigurations(filter);
+		var expected = monitoringProperties(definition, false);
+		if (configurations == null || configurations.length == 0) {
+			var monitoring = this.configurationAdmin.createFactoryConfiguration(MONITORING_FACTORY, "?");
+			monitoring.update(monitoringProperties(definition, true));
+			return;
+		}
+		var primary = configurations[0];
+		if (!propertiesMatch(primary.getProperties(), expected)) {
+			var merged = copyProperties(primary.getProperties());
+			putAll(merged, expected);
+			primary.update(merged);
+		}
+		for (var i = 1; i < configurations.length; i++) configurations[i].delete();
 	}
 
 	private void validate(Definition definition) throws Exception {
@@ -376,6 +409,18 @@ public class BmsStringLifecycle {
 		properties.put("cellCutoffVoltage", definition.cutoffVoltage());
 		properties.put("cellFloatVoltage", definition.floatVoltage());
 		properties.put("ratedResistanceUohm", Math.max(1, (int) Math.round(definition.rNew())));
+		return properties;
+	}
+
+	private static Dictionary<String, Object> monitoringProperties(Definition definition,
+			boolean includeDirectionDefault) {
+		Dictionary<String, Object> properties = new Hashtable<>();
+		properties.put("id", "ctrlBmsMonitoring-" + definition.id());
+		properties.put("alias", "BMS monitoring " + definition.id());
+		properties.put("enabled", true);
+		properties.put("stringKey", definition.id());
+		properties.put("calculatorId", "ctrlBmsHuasuCalc-" + definition.id());
+		if (includeDirectionDefault) properties.put("dischargeCurrentDirection", "NEGATIVE");
 		return properties;
 	}
 

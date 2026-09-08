@@ -3,6 +3,8 @@ package io.openems.edge.bms.platform.calibration;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
@@ -14,13 +16,15 @@ import org.slf4j.LoggerFactory;
 import com.google.gson.Gson;
 
 import io.openems.edge.bms.core.calculation.BmsStringCalculator;
+import io.openems.edge.bms.core.monitoring.ActiveCalibrationContext;
+import io.openems.edge.bms.core.monitoring.ActiveCalibrationContextProvider;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.SampleWrite;
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.WorkerEvent;
 import io.openems.edge.common.component.ComponentManager;
 
 /** Evaluates the latest immutable calculator snapshot for each active event. */
-@Component(service = CalibrationEventWorker.class, immediate = true)
-public class CalibrationEventWorker {
+@Component(service = { CalibrationEventWorker.class, ActiveCalibrationContextProvider.class }, immediate = true)
+public class CalibrationEventWorker implements ActiveCalibrationContextProvider {
 
 	private static final Gson GSON = new Gson();
 
@@ -40,6 +44,7 @@ public class CalibrationEventWorker {
 	private ComponentManager componentManager;
 
 	private ScheduledExecutorService executor;
+	private volatile Map<String, ActiveCalibrationContext> activeContexts = Map.of();
 
 	@Activate
 	protected void activate() {
@@ -58,7 +63,9 @@ public class CalibrationEventWorker {
 
 	private void tickSafely() {
 		try {
-			for (var event : this.store.activeWorkerEvents()) {
+			var events = this.store.activeWorkerEvents();
+			this.publishActiveContexts(events);
+			for (var event : events) {
 				try {
 					this.process(event);
 				} catch (Exception e) {
@@ -69,6 +76,22 @@ public class CalibrationEventWorker {
 		} catch (Exception e) {
 			this.log.error("Unable to query active calibration events", e);
 		}
+	}
+
+	@Override
+	public ActiveCalibrationContext activeContext(String stringKey) {
+		return this.activeContexts.getOrDefault(stringKey, ActiveCalibrationContext.none());
+	}
+
+	private void publishActiveContexts(java.util.List<WorkerEvent> events) {
+		var values = new LinkedHashMap<String, ActiveCalibrationContext>();
+		for (var event : events) {
+			if (event.processState() != CalibrationEventModels.ProcessState.ACTIVE) continue;
+			values.put(event.stringKey(), new ActiveCalibrationContext(event.eventId(), event.stageId(),
+					event.processId(), event.configuration().eventType().name(), event.stageType().name(),
+					event.processType(), event.configuration().chargeCurrentLimitA()));
+		}
+		this.activeContexts = Map.copyOf(values);
 	}
 
 	private void process(WorkerEvent event) throws Exception {

@@ -53,6 +53,7 @@ import io.openems.edge.bms.platform.calibration.CalibrationEventModels.EventStat
 import io.openems.edge.bms.platform.calibration.CalibrationEventModels.ProcessState;
 import io.openems.edge.bms.platform.calibration.CalibrationEventStore;
 import io.openems.edge.bms.platform.calibration.CalibrationEventService;
+import io.openems.edge.bms.platform.calibration.InitialBaselineReferenceDatasetService;
 import io.openems.edge.bms.platform.calibration.CalibrationEventType;
 import io.openems.edge.bms.platform.calibration.CalibrationMeasurement;
 import io.openems.edge.bms.platform.calibration.CalibrationStageEvaluation;
@@ -1150,6 +1151,35 @@ public class CalibrationSchemaPostgresTest {
 		assertEquals(2, cellTwo.total());
 		assertEquals(1, cellTwo.points().size());
 		assertEquals(2, cellTwo.points().get(0).cellIndex());
+
+		// The reference loader validates the immutable curve before loading later
+		// Recovery/Voc snapshots. Corrupt one stored point below the append-only API
+		// contract and prove that a disposable PostgreSQL fixture is rejected.
+		try (var connection = this.dataSource.getConnection(); var statement = connection.createStatement()) {
+			statement.execute("ALTER TABLE bms.calibration_curve_point DISABLE TRIGGER USER");
+			try (var complete = connection.prepareStatement("""
+				UPDATE bms.calibration_event SET status='COMPLETED',current_stage_id=NULL,
+					completed_at=now(),closed_at=now(),
+					baseline_approved_at=now(),baseline_approved_by=?,baseline_approved_by_name='Operator Name'
+				WHERE id=?
+				"""); var corrupt = connection.prepareStatement("""
+				UPDATE bms.calibration_curve_point SET cell_voltage_v=cell_voltage_v+0.001
+				WHERE curve_version_id=? AND cell_index=1 AND point_order=0
+				""")) {
+				complete.setObject(1, actorId);
+				complete.setLong(2, active.event().id());
+				assertEquals(1, complete.executeUpdate());
+				corrupt.setLong(1, completedDetail.referenceCurve().curveVersionId());
+				assertEquals(1, corrupt.executeUpdate());
+			} finally {
+				statement.execute("ALTER TABLE bms.calibration_curve_point ENABLE TRIGGER USER");
+			}
+		}
+		var referenceLoader = new InitialBaselineReferenceDatasetService();
+		setField(referenceLoader, "database", new TestDatabase(this.dataSource));
+		var corrupted = assertThrows(IllegalStateException.class,
+				() -> referenceLoader.loadApprovedByEventId(active.event().id()));
+		assertTrue(corrupted.getMessage().contains("canonical source sample"));
 	}
 
 	@Test

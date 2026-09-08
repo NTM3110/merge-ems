@@ -3,9 +3,11 @@ package io.openems.edge.controller.tools.bmsmodbus;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
+import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.Test;
@@ -20,6 +22,11 @@ import com.ghgande.j2mod.modbus.slave.ModbusSlaveFactory;
 
 import io.openems.common.test.TestUtils;
 import io.openems.edge.bms.core.calculation.BmsStringSnapshot;
+import io.openems.edge.bms.core.monitoring.ActiveCalibrationContext;
+import io.openems.edge.bms.core.monitoring.BmsCurrentDirectionMapping;
+import io.openems.edge.bms.core.monitoring.BmsMonitoringDataProvider;
+import io.openems.edge.bms.core.monitoring.BmsMonitoringFrame;
+import io.openems.edge.bms.core.monitoring.BmsMonitoringFrame.ModeEvidence;
 
 public class BmsModbusProcessImageTest {
 
@@ -77,7 +84,8 @@ public class BmsModbusProcessImageTest {
 		TCPMasterConnection connection = null;
 		try {
 			slave = ModbusSlaveFactory.createTCPSlave(port, 1);
-			slave.addProcessImage(7, new BmsModbusProcessImage(() -> Map.of(1, snapshot())));
+			slave.addProcessImage(7, new BmsModbusProcessImage(() -> Map.of(1, snapshot()),
+					() -> Map.of(1, monitoringFrame())));
 			slave.open();
 
 			connection = new TCPMasterConnection(InetAddress.getLoopbackAddress());
@@ -91,6 +99,15 @@ public class BmsModbusProcessImageTest {
 			var response = (ReadInputRegistersResponse) transaction.getResponse();
 
 			assertEquals(2801, response.getRegisters()[0].getValue());
+
+			request = new ReadInputRegistersRequest(6100, 2);
+			request.setUnitID(7);
+			transaction = new ModbusTCPTransaction(connection);
+			transaction.setRequest(request);
+			transaction.execute();
+			response = (ReadInputRegistersResponse) transaction.getResponse();
+			assertEquals(25_325,
+					(response.getRegisters()[0].getValue() << 16) | response.getRegisters()[1].getValue());
 		} finally {
 			if (connection != null) {
 				connection.close();
@@ -109,12 +126,86 @@ public class BmsModbusProcessImageTest {
 		assertThrows(IllegalAddressException.class, () -> image.getRegister(1000));
 	}
 
+	@Test
+	public void shouldServeOneAtomicMonitoringFrameAndKeepLegacyMap() throws Exception {
+		var frame = monitoringFrame();
+		var image = new BmsModbusProcessImage(() -> Map.of(1, snapshot()), () -> Map.of(1, frame));
+		var identity = image.getInputRegisterRange(6018, 4);
+		assertEquals(77, identity[3].getValue());
+		var voltage = image.getInputRegisterRange(6100, 2);
+		assertEquals(25_325, (voltage[0].getValue() << 16) | voltage[1].getValue());
+		assertEquals(2801, image.getInputRegister(1300).getValue());
+	}
+
+	@Test
+	public void shouldExposeMonitoringSentinelsButRejectMissingProvider() throws Exception {
+		var configured = new BmsModbusProcessImage(Map::of, () -> java.util.Collections.singletonMap(1, null));
+		assertEquals(1, configured.getInputRegister(6000).getValue());
+		assertEquals(0, configured.getInputRegister(6001).getValue());
+		assertEquals(0x8000, configured.getInputRegister(6100).getValue());
+		var missing = new BmsModbusProcessImage(Map::of, Map::of);
+		assertThrows(IllegalAddressException.class, () -> missing.getInputRegister(6000));
+	}
+
+	@Test
+	public void shouldRejectAmbiguousOrCrossStringMonitoringProviders() {
+		var controller = new ControllerBmsModbusTcpImpl();
+		var first = monitoringProvider("str1", monitoringFrame());
+		var second = monitoringProvider("str1", monitoringFrame());
+		controller.addMonitoringProvider(first);
+		controller.addMonitoringProvider(second);
+		assertEquals(Map.of(), controller.monitoringFrames());
+
+		controller.removeMonitoringProvider(second);
+		assertEquals(Set.of(1), controller.monitoringFrames().keySet());
+		controller.removeMonitoringProvider(first);
+		controller.addMonitoringProvider(monitoringProvider("str1", copyWithStringKey(monitoringFrame(), "str2")));
+		assertEquals(Map.of(), controller.monitoringFrames());
+	}
+
 	private static BmsStringSnapshot snapshot() {
 		var cells = new LinkedHashMap<Integer, BmsStringSnapshot.Cell>();
 		cells.put(1, new BmsStringSnapshot.Cell(1, 2.801, 25.3, 1450, 55.0, 91.0, null, null));
 		return new BmsStringSnapshot(UUID.randomUUID(), 1, 1, 110, 22.1, -3.0, 1L,
 				BmsStringSnapshot.CurrentQuality.FRESH, null, 73.1, 92.5, 11.234, 2.801, 25.3, 1450.0,
 				2.801, 1, 2.7, 2, 25.3, 1, 20.0, 2, 1450, 1, 1200, 2, cells, null);
+	}
+
+	private static BmsMonitoringFrame monitoringFrame() {
+		var generation = UUID.fromString("10203040-5060-7080-90a0-b0c0d0e0f000");
+		var at = java.time.Instant.ofEpochMilli(1_789_000_000_123L);
+		var values = new BmsMonitoringFrame.StringMeasurements(253.25, 126.6, -15.75, -3989.0, 0.15,
+				2.291, 2.309, 2.302, 1901, 1800.4, 25.1, 26.0, 25.4, 99.95, 10.25, 87.56, 80.01);
+		return new BmsMonitoringFrame("str1", generation, 77, at, at.toEpochMilli(),
+				BmsStringSnapshot.CurrentQuality.FRESH, false,
+				new BmsMonitoringFrame.ReferenceIdentity(42, 2, 100, 1, 200, 201, "curve-hash"), values,
+				Map.of(), new BmsMonitoringFrame.AppliedThresholds(0.15, 0.15, 200, 242, 1.25, 4, 6, 3,
+						0.3, 40, 70, 40, 2), ActiveCalibrationContext.none(),
+				ModeEvidence.unknown(generation, 77, at, "test"), BmsCurrentDirectionMapping.NEGATIVE,
+				Set.of(), 0, java.util.List.of(), null);
+	}
+
+	private static BmsMonitoringFrame copyWithStringKey(BmsMonitoringFrame frame, String stringKey) {
+		return new BmsMonitoringFrame(stringKey, frame.snapshotGeneration(), frame.snapshotSequence(),
+				frame.capturedAt(), frame.currentMeasuredAt(), frame.currentQuality(), frame.stale(), frame.reference(),
+				frame.string(), frame.cells(), frame.thresholds(), frame.activeCalibration(), frame.operatingMode(),
+				frame.currentDirectionMapping(), frame.activeAlarms(), frame.alarmMask(), frame.alarmDetails(),
+				frame.qualityWarning());
+	}
+
+	private static BmsMonitoringDataProvider monitoringProvider(String stringKey, BmsMonitoringFrame frame) {
+		return (BmsMonitoringDataProvider) Proxy.newProxyInstance(BmsMonitoringDataProvider.class.getClassLoader(),
+				new Class<?>[] { BmsMonitoringDataProvider.class }, (proxy, method, arguments) -> switch (method.getName()) {
+				case "stringKey" -> stringKey;
+				case "latestFrame" -> frame;
+				case "id" -> "test-" + stringKey;
+				case "alias" -> "test";
+				case "isEnabled" -> true;
+				case "equals" -> proxy == arguments[0];
+				case "hashCode" -> System.identityHashCode(proxy);
+				case "toString" -> "test-monitoring-provider-" + stringKey;
+				default -> null;
+				});
 	}
 
 	private static BmsStringSnapshot copy(BmsStringSnapshot value, Map<Integer, BmsStringSnapshot.Cell> cells,

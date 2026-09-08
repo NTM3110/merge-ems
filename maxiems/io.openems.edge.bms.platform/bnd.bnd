@@ -4,7 +4,9 @@ Bundle-License: https://opensource.org/licenses/EPL-2.0
 Bundle-Version: 1.0.0.${tstamp}
 
 # The BMS WebSocket API validates platform sessions through this public service.
-Export-Package: io.openems.edge.bms.platform.auth
+Export-Package: \
+	io.openems.edge.bms.platform.auth,\
+	io.openems.edge.bms.platform.monitoring.api
 Private-Package: \
 	io.openems.edge.bms.platform.persistence,\
 	io.openems.edge.bms.platform.calibration,\
@@ -12,7 +14,8 @@ Private-Package: \
 	io.openems.edge.bms.platform.strings,\
 	io.openems.edge.bms.platform.site,\
 	io.openems.edge.bms.platform.email,\
-	io.openems.edge.bms.platform.modem
+	io.openems.edge.bms.platform.modem,\
+	io.openems.edge.bms.platform.monitoring
 
 -buildpath: \
 	${buildpath},\

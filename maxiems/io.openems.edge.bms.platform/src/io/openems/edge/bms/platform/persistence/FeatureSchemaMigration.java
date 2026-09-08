@@ -167,7 +167,10 @@ final class FeatureSchemaMigration {
 				)
 				""");
 			migrateCalibrationEvents(statement);
-			execute(statement, "INSERT INTO bms.schema_version(version) VALUES (2),(3),(4) ON CONFLICT DO NOTHING");
+			migrateMonitoringHistory(statement);
+			migrateMonitoringAlarms(statement);
+			execute(statement,
+					"INSERT INTO bms.schema_version(version) VALUES (2),(3),(4),(5),(6) ON CONFLICT DO NOTHING");
 			connection.commit();
 			LoggerFactory.getLogger(FeatureSchemaMigration.class).info("MaxiEMS BMS feature schema is ready.");
 		} catch (SQLException e) {
@@ -178,6 +181,243 @@ final class FeatureSchemaMigration {
 
 	private static void execute(java.sql.Statement statement, String sql) throws SQLException {
 		statement.execute(sql);
+	}
+
+	private static void migrateMonitoringHistory(java.sql.Statement statement) throws SQLException {
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.monitoring_history_state (
+				string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE CASCADE,
+				last_seen_generation UUID,
+				last_seen_sequence BIGINT CHECK (last_seen_sequence IS NULL OR last_seen_sequence >= 0),
+				last_seen_captured_at TIMESTAMPTZ,
+				last_persisted_captured_at TIMESTAMPTZ,
+				updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+			)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.monitoring_raw (
+				string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
+				source_generation UUID NOT NULL,
+				source_sequence BIGINT NOT NULL CHECK (source_sequence >= 0),
+				captured_at TIMESTAMPTZ NOT NULL,
+				current_measured_at TIMESTAMPTZ,
+				current_quality VARCHAR(32) NOT NULL,
+				stale BOOLEAN NOT NULL,
+				reference_event_id BIGINT NOT NULL,
+				reference_curve_version_id BIGINT NOT NULL,
+				reference_process_id BIGINT NOT NULL,
+				reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
+				reference_float_sample_id BIGINT NOT NULL,
+				reference_voc_sample_id BIGINT NOT NULL,
+				reference_content_hash VARCHAR(128) NOT NULL,
+				operating_mode VARCHAR(24) NOT NULL,
+				operating_mode_source VARCHAR(32) NOT NULL,
+				operating_mode_quality VARCHAR(24) NOT NULL,
+				current_direction_mapping VARCHAR(16) NOT NULL,
+				alarm_mask INTEGER NOT NULL,
+				quality_warning VARCHAR(512),
+				battery_voltage_v DOUBLE PRECISION,
+				midpoint_voltage_v DOUBLE PRECISION,
+				battery_current_a DOUBLE PRECISION,
+				battery_power_w DOUBLE PRECISION,
+				float_current_a DOUBLE PRECISION,
+				min_cell_voltage_v DOUBLE PRECISION,
+				max_cell_voltage_v DOUBLE PRECISION,
+				average_cell_voltage_v DOUBLE PRECISION,
+				max_cell_resistance_uohm INTEGER,
+				average_cell_resistance_uohm DOUBLE PRECISION,
+				ambient_temperature_c DOUBLE PRECISION,
+				max_cell_temperature_c DOUBLE PRECISION,
+				average_cell_temperature_c DOUBLE PRECISION,
+				battery_soc_pct DOUBLE PRECISION,
+				remaining_discharge_hours DOUBLE PRECISION,
+				battery_soh_pct DOUBLE PRECISION,
+				minimum_cell_soh_pct DOUBLE PRECISION,
+				persisted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				PRIMARY KEY (string_id,source_generation,source_sequence)
+			)
+			""");
+		execute(statement,
+				"CREATE INDEX IF NOT EXISTS monitoring_raw_string_time ON bms.monitoring_raw(string_id,captured_at DESC)");
+		for (var table : new String[] { "monitoring_5m", "monitoring_hourly" }) {
+			execute(statement, """
+				CREATE TABLE IF NOT EXISTS bms.%s (
+					string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
+					bucket_start TIMESTAMPTZ NOT NULL,
+					bucket_end TIMESTAMPTZ NOT NULL,
+					sample_count BIGINT NOT NULL CHECK (sample_count > 0),
+					first_captured_at TIMESTAMPTZ NOT NULL,
+					last_captured_at TIMESTAMPTZ NOT NULL,
+					reference_event_id BIGINT NOT NULL,
+					reference_curve_version_id BIGINT NOT NULL,
+					reference_process_id BIGINT NOT NULL,
+					reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
+					reference_float_sample_id BIGINT NOT NULL,
+					reference_voc_sample_id BIGINT NOT NULL,
+					reference_content_hash VARCHAR(128) NOT NULL,
+					mixed_reference BOOLEAN NOT NULL,
+					last_operating_mode VARCHAR(24) NOT NULL,
+					last_operating_mode_quality VARCHAR(24) NOT NULL,
+					alarm_mask_or INTEGER NOT NULL,
+					stale_sample_count BIGINT NOT NULL,
+					metrics_min JSONB NOT NULL,
+					metrics_max JSONB NOT NULL,
+					metrics_avg JSONB NOT NULL,
+					metrics_count JSONB NOT NULL,
+					created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+					PRIMARY KEY (string_id,bucket_start),
+					CHECK (bucket_end > bucket_start),
+					CHECK (first_captured_at <= last_captured_at)
+				)
+				""".formatted(table));
+			execute(statement, "ALTER TABLE bms." + table
+					+ " ADD COLUMN IF NOT EXISTS reference_process_id BIGINT");
+			execute(statement, "ALTER TABLE bms." + table
+					+ " ADD COLUMN IF NOT EXISTS reference_process_attempt INTEGER"
+					+ " CHECK (reference_process_attempt IS NULL OR reference_process_attempt >= 0)");
+			execute(statement, "ALTER TABLE bms." + table
+					+ " ADD COLUMN IF NOT EXISTS reference_float_sample_id BIGINT");
+			execute(statement, "ALTER TABLE bms." + table
+					+ " ADD COLUMN IF NOT EXISTS reference_voc_sample_id BIGINT");
+			execute(statement, "ALTER TABLE bms." + table
+					+ " ADD COLUMN IF NOT EXISTS metrics_count JSONB NOT NULL DEFAULT '{}'::jsonb");
+			execute(statement, "CREATE INDEX IF NOT EXISTS " + table + "_string_time ON bms." + table
+					+ "(string_id,bucket_start DESC)");
+		}
+	}
+
+	private static void migrateMonitoringAlarms(java.sql.Statement statement) throws SQLException {
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.monitoring_alarm_processor_state (
+				string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE CASCADE,
+				last_generation UUID,
+				last_sequence BIGINT CHECK (last_sequence IS NULL OR last_sequence >= 0),
+				last_captured_at TIMESTAMPTZ,
+				updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+			)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.monitoring_alarm_occurrence (
+				id BIGSERIAL PRIMARY KEY,
+				string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
+				alarm_type VARCHAR(48) NOT NULL CHECK (alarm_type IN
+					('LOW_CELL_VOLTAGE','HIGH_CELL_VOLTAGE','BATTERY_VOLTAGE_LOW',
+					'BATTERY_VOLTAGE_HIGH','CELL_RESISTANCE','CELL_TEMPERATURE',
+					'FLOAT_CHARGE_OVERCURRENT','CHARGE_OVERCURRENT','LOW_SOC',
+					'HIGH_AMBIENT_TEMPERATURE','MIDPOINT_VOLTAGE','SENSOR_MODULE_FAILURE')),
+				subject_key VARCHAR(32) NOT NULL,
+				cell_index INTEGER CHECK (cell_index IS NULL OR cell_index > 0),
+				status VARCHAR(24) NOT NULL CHECK (status IN ('ACTIVE','LATCHED','CLEARED')),
+				condition_active BOOLEAN NOT NULL,
+				acknowledged_at TIMESTAMPTZ,
+				acknowledged_by VARCHAR(160),
+				raised_at TIMESTAMPTZ NOT NULL,
+				condition_cleared_at TIMESTAMPTZ,
+				cleared_at TIMESTAMPTZ,
+				trigger_observed_value DOUBLE PRECISION,
+				trigger_threshold_value DOUBLE PRECISION,
+				trigger_reason VARCHAR(512),
+				trigger_generation UUID NOT NULL,
+				trigger_sequence BIGINT NOT NULL CHECK (trigger_sequence >= 0),
+				trigger_captured_at TIMESTAMPTZ NOT NULL,
+				reference_event_id BIGINT NOT NULL,
+				reference_curve_version_id BIGINT NOT NULL,
+				reference_process_id BIGINT NOT NULL,
+				reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
+				reference_float_sample_id BIGINT NOT NULL,
+				reference_voc_sample_id BIGINT NOT NULL,
+				reference_content_hash VARCHAR(128) NOT NULL,
+				active_calibration_event_id BIGINT,
+				active_calibration_stage_id BIGINT,
+				active_calibration_process_id BIGINT,
+				active_event_type VARCHAR(32),
+				active_stage_type VARCHAR(64),
+				active_process_type VARCHAR(64),
+				active_charge_current_limit_a DOUBLE PRECISION,
+				policy_version INTEGER NOT NULL CHECK (policy_version > 0),
+				raise_samples INTEGER NOT NULL CHECK (raise_samples > 0),
+				clear_samples INTEGER NOT NULL CHECK (clear_samples > 0),
+				hysteresis_value DOUBLE PRECISION NOT NULL CHECK (hysteresis_value >= 0),
+				hysteresis_unit VARCHAR(32) NOT NULL CHECK
+					(hysteresis_unit IN ('ABSOLUTE','THRESHOLD_FRACTION')),
+				latching BOOLEAN NOT NULL,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				CHECK ((subject_key='STRING' AND cell_index IS NULL)
+					OR (subject_key=('CELL:' || cell_index::text) AND cell_index IS NOT NULL)),
+				CHECK ((status='CLEARED') = (cleared_at IS NOT NULL))
+			)
+			""");
+		execute(statement, """
+			CREATE UNIQUE INDEX IF NOT EXISTS monitoring_alarm_one_open_occurrence
+			ON bms.monitoring_alarm_occurrence(string_id,alarm_type,subject_key)
+			WHERE cleared_at IS NULL
+			""");
+		execute(statement, """
+			CREATE INDEX IF NOT EXISTS monitoring_alarm_occurrence_string_time
+			ON bms.monitoring_alarm_occurrence(string_id,raised_at DESC)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.monitoring_alarm_state (
+				string_id UUID NOT NULL REFERENCES bms.bms_string(id) ON DELETE CASCADE,
+				alarm_type VARCHAR(48) NOT NULL CHECK (alarm_type IN
+					('LOW_CELL_VOLTAGE','HIGH_CELL_VOLTAGE','BATTERY_VOLTAGE_LOW',
+					'BATTERY_VOLTAGE_HIGH','CELL_RESISTANCE','CELL_TEMPERATURE',
+					'FLOAT_CHARGE_OVERCURRENT','CHARGE_OVERCURRENT','LOW_SOC',
+					'HIGH_AMBIENT_TEMPERATURE','MIDPOINT_VOLTAGE','SENSOR_MODULE_FAILURE')),
+				subject_key VARCHAR(32) NOT NULL,
+				cell_index INTEGER CHECK (cell_index IS NULL OR cell_index > 0),
+				lifecycle_status VARCHAR(24) NOT NULL CHECK
+					(lifecycle_status IN ('INACTIVE','PENDING_RAISE','ACTIVE','PENDING_CLEAR','LATCHED')),
+				raise_count INTEGER NOT NULL DEFAULT 0 CHECK (raise_count >= 0),
+				clear_count INTEGER NOT NULL DEFAULT 0 CHECK (clear_count >= 0),
+				condition_active BOOLEAN NOT NULL DEFAULT FALSE,
+				occurrence_id BIGINT REFERENCES bms.monitoring_alarm_occurrence(id) ON DELETE SET NULL,
+				last_observed_value DOUBLE PRECISION,
+				last_threshold_value DOUBLE PRECISION,
+				last_reason VARCHAR(512),
+				last_generation UUID,
+				last_sequence BIGINT CHECK (last_sequence IS NULL OR last_sequence >= 0),
+				last_captured_at TIMESTAMPTZ,
+				updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				PRIMARY KEY (string_id,alarm_type,subject_key),
+				CHECK ((subject_key='STRING' AND cell_index IS NULL)
+					OR (subject_key=('CELL:' || cell_index::text) AND cell_index IS NOT NULL))
+			)
+			""");
+		execute(statement, """
+			CREATE TABLE IF NOT EXISTS bms.monitoring_alarm_transition (
+				id BIGSERIAL PRIMARY KEY,
+				occurrence_id BIGINT NOT NULL REFERENCES bms.monitoring_alarm_occurrence(id) ON DELETE CASCADE,
+				transition_type VARCHAR(32) NOT NULL CHECK
+					(transition_type IN ('RAISED','CONDITION_CLEARED','CONDITION_REACTIVATED','ACKNOWLEDGED','CLEARED')),
+				transitioned_at TIMESTAMPTZ NOT NULL,
+				actor VARCHAR(160),
+				observed_value DOUBLE PRECISION,
+				threshold_value DOUBLE PRECISION,
+				reason VARCHAR(512),
+				source_generation UUID NOT NULL,
+				source_sequence BIGINT NOT NULL CHECK (source_sequence >= 0),
+				source_captured_at TIMESTAMPTZ NOT NULL,
+				reference_event_id BIGINT NOT NULL,
+				reference_curve_version_id BIGINT NOT NULL,
+				reference_process_id BIGINT NOT NULL,
+				reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
+				reference_float_sample_id BIGINT NOT NULL,
+				reference_voc_sample_id BIGINT NOT NULL,
+				reference_content_hash VARCHAR(128) NOT NULL,
+				policy_version INTEGER NOT NULL CHECK (policy_version > 0),
+				raise_samples INTEGER NOT NULL CHECK (raise_samples > 0),
+				clear_samples INTEGER NOT NULL CHECK (clear_samples > 0),
+				hysteresis_value DOUBLE PRECISION NOT NULL CHECK (hysteresis_value >= 0),
+				hysteresis_unit VARCHAR(32) NOT NULL CHECK
+					(hysteresis_unit IN ('ABSOLUTE','THRESHOLD_FRACTION')),
+				latching BOOLEAN NOT NULL
+			)
+			""");
+		execute(statement, """
+			CREATE UNIQUE INDEX IF NOT EXISTS monitoring_alarm_transition_frame_unique
+			ON bms.monitoring_alarm_transition(occurrence_id,transition_type,source_generation,source_sequence)
+			""");
 	}
 
 	private static void migrateCalibrationEvents(java.sql.Statement statement) throws SQLException {

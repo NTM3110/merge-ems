@@ -28,7 +28,7 @@ public class BmsStringLifecycleTest {
 		var fixture = new Fixture();
 		fixture.lifecycle.create(definition(2));
 
-		assertEquals(4, fixture.admin.configurations.size());
+		assertEquals(5, fixture.admin.configurations.size());
 		for (var configuration : fixture.admin.configurations) {
 			assertEquals(1, configuration.updateCount);
 			var id = String.valueOf(configuration.properties.get("id"));
@@ -51,6 +51,20 @@ public class BmsStringLifecycleTest {
 		assertEquals(0, fixture.admin.createdCount);
 		assertEquals(0, fixture.admin.totalUpdates());
 		assertEquals(0, fixture.admin.totalDeletes());
+	}
+
+	@Test
+	public void monitoringDirectionIsPersistedAndNotResetByStringReconciliation() throws Exception {
+		var fixture = seeded(1);
+		var monitoring = fixture.admin.byId("ctrlBmsMonitoring-str1");
+		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		monitoring.properties.put("dischargeCurrentDirection", "POSITIVE");
+		fixture.admin.resetEvents();
+
+		fixture.lifecycle.update(definition(1));
+
+		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals(0, monitoring.updateCount);
 	}
 
 	@Test

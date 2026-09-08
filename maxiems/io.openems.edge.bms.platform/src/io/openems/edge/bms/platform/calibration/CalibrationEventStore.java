@@ -2130,44 +2130,15 @@ public class CalibrationEventStore {
 			}
 		}
 
-		var candidates = loadCurveSourcePoints(connection, event);
-		var byCell = new LinkedHashMap<Integer, List<CurveSourcePoint>>();
-		for (var candidate : candidates) {
-			if (!(candidate.cellUsableCapacityAh() > 0) || !Double.isFinite(candidate.cellUsableCapacityAh())) {
-				throw new IllegalStateException("Reference curve cell capacity must be positive and finite");
-			}
-			byCell.computeIfAbsent(candidate.cellIndex(), ignored -> new ArrayList<>()).add(candidate);
-		}
-		if (byCell.size() != event.configuration().cellCount()) {
-			throw new IllegalStateException("Reference curve is missing one or more configured cells");
-		}
-		var points = new ArrayList<CurveSourcePoint>();
-		for (int cellIndex = 1; cellIndex <= event.configuration().cellCount(); cellIndex++) {
-			var source = byCell.get(cellIndex);
-			if (source == null || source.stream().noneMatch(CurveSourcePoint::cutoff)) {
-				throw new IllegalStateException("Reference curve is missing cutoff endpoint for cell " + cellIndex);
-			}
-			var bySample = new LinkedHashMap<Long, CurveSourcePoint>();
-			for (var candidate : source) {
-				if (candidate.dischargedAh() > candidate.cellUsableCapacityAh() + 1e-9) continue;
-				var previous = bySample.get(candidate.sampleId());
-				if (previous == null || candidate.cutoff()) bySample.put(candidate.sampleId(), candidate);
-			}
-			var deduped = new LinkedHashMap<String, CurveSourcePoint>();
-			for (var candidate : bySample.values()) {
-				var key = Double.toString(candidate.milestonePercent());
-				var previous = deduped.get(key);
-				if (previous == null || candidate.cutoff()) deduped.put(key, candidate);
-			}
-			var ordered = new ArrayList<>(deduped.values());
-			ordered.sort(Comparator.comparingDouble(CurveSourcePoint::dischargedAh)
-					.thenComparingLong(CurveSourcePoint::sampleId));
-			if (ordered.isEmpty() || ordered.stream().noneMatch(CurveSourcePoint::cutoff)) {
-				throw new IllegalStateException("Reference curve has no usable cutoff endpoint for cell " + cellIndex);
-			}
-			points.addAll(ordered);
-		}
-		String contentHash = curveContentHash(event, capacity, points);
+		var candidates = loadCurveSourcePoints(connection, event.processId(), event.processAttemptNumber(),
+				event.configuration().capacityReferenceAh());
+		var points = prepareCurveSourcePoints(candidates, event.configuration().cellCount());
+		String contentHash = InitialBaselineCurveIntegrity.contentHash(
+				new InitialBaselineCurveIntegrity.Header(1, event.eventId(), event.stringId(), event.processId(),
+						event.processAttemptNumber(), event.configuration().capacityReferenceAh(),
+						capacity.stringSafeUsableCapacityAh(), capacity.allCellsEndpointAh(),
+						capacity.configuredCellCount()),
+				integrityPoints(points));
 		long curveVersionId;
 		try (var insert = connection.prepareStatement("""
 			INSERT INTO bms.calibration_curve_version
@@ -2208,8 +2179,48 @@ public class CalibrationEventStore {
 		}
 	}
 
-	private static List<CurveSourcePoint> loadCurveSourcePoints(Connection connection, WorkerEvent event)
-			throws SQLException {
+	static List<CurveSourcePoint> prepareCurveSourcePoints(List<CurveSourcePoint> candidates, int cellCount) {
+		var byCell = new LinkedHashMap<Integer, List<CurveSourcePoint>>();
+		for (var candidate : candidates) {
+			if (!(candidate.cellUsableCapacityAh() > 0) || !Double.isFinite(candidate.cellUsableCapacityAh())) {
+				throw new IllegalStateException("Reference curve cell capacity must be positive and finite");
+			}
+			byCell.computeIfAbsent(candidate.cellIndex(), ignored -> new ArrayList<>()).add(candidate);
+		}
+		if (byCell.size() != cellCount) {
+			throw new IllegalStateException("Reference curve is missing one or more configured cells");
+		}
+		var points = new ArrayList<CurveSourcePoint>();
+		for (int cellIndex = 1; cellIndex <= cellCount; cellIndex++) {
+			var source = byCell.get(cellIndex);
+			if (source == null || source.stream().noneMatch(CurveSourcePoint::cutoff)) {
+				throw new IllegalStateException("Reference curve is missing cutoff endpoint for cell " + cellIndex);
+			}
+			var bySample = new LinkedHashMap<Long, CurveSourcePoint>();
+			for (var candidate : source) {
+				if (candidate.dischargedAh() > candidate.cellUsableCapacityAh() + 1e-9) continue;
+				var previous = bySample.get(candidate.sampleId());
+				if (previous == null || candidate.cutoff()) bySample.put(candidate.sampleId(), candidate);
+			}
+			var deduped = new LinkedHashMap<String, CurveSourcePoint>();
+			for (var candidate : bySample.values()) {
+				var key = Double.toString(candidate.milestonePercent());
+				var previous = deduped.get(key);
+				if (previous == null || candidate.cutoff()) deduped.put(key, candidate);
+			}
+			var ordered = new ArrayList<>(deduped.values());
+			ordered.sort(Comparator.comparingDouble(CurveSourcePoint::dischargedAh)
+					.thenComparingLong(CurveSourcePoint::sampleId));
+			if (ordered.isEmpty() || ordered.stream().noneMatch(CurveSourcePoint::cutoff)) {
+				throw new IllegalStateException("Reference curve has no usable cutoff endpoint for cell " + cellIndex);
+			}
+			points.addAll(ordered);
+		}
+		return List.copyOf(points);
+	}
+
+	static List<CurveSourcePoint> loadCurveSourcePoints(Connection connection, long processId, int processAttemptNumber,
+			double capacityReferenceAh) throws SQLException {
 		var points = new ArrayList<CurveSourcePoint>();
 		try (var query = connection.prepareStatement("""
 			WITH source AS (
@@ -2248,11 +2259,11 @@ public class CalibrationEventStore {
 				soc_pct,soh_pct,string_voltage_v,average_voltage_v,quality,cell_capacity,cutoff
 			FROM source ORDER BY cell_index,discharged_ah,sample_id,cutoff
 			""")) {
-			query.setLong(1, event.processId());
-			query.setInt(2, event.processAttemptNumber());
-			query.setDouble(3, event.configuration().capacityReferenceAh());
-			query.setLong(4, event.processId());
-			query.setInt(5, event.processAttemptNumber());
+			query.setLong(1, processId);
+			query.setInt(2, processAttemptNumber);
+			query.setDouble(3, capacityReferenceAh);
+			query.setLong(4, processId);
+			query.setInt(5, processAttemptNumber);
 			try (var result = query.executeQuery()) {
 				while (result.next()) points.add(new CurveSourcePoint(result.getInt(1), result.getLong(2),
 						result.getDouble(3), result.getDouble(4), result.getDouble(5), number(result, 6),
@@ -2296,28 +2307,21 @@ public class CalibrationEventStore {
 		}
 	}
 
-	private static String curveContentHash(WorkerEvent event, DischargeCapacitySummary capacity,
-			List<CurveSourcePoint> points) {
-		var canonical = new StringBuilder("curve-schema=1\n")
-				.append("event=").append(event.eventId()).append('\n')
-				.append("string=").append(event.stringId()).append('\n')
-				.append("process=").append(event.processId()).append(':').append(event.processAttemptNumber()).append('\n')
-				.append("capacity-reference=").append(Double.toHexString(event.configuration().capacityReferenceAh())).append('\n')
-				.append("safe-capacity=").append(Double.toHexString(capacity.stringSafeUsableCapacityAh())).append('\n')
-				.append("all-cells-capacity=").append(Double.toHexString(capacity.allCellsEndpointAh())).append('\n')
-				.append("cell-count=").append(capacity.configuredCellCount()).append('\n');
-		for (var point : points) canonical.append(point.cellIndex()).append('|').append(point.sampleId()).append('|')
-				.append(Double.toHexString(point.milestonePercent())).append('|')
-				.append(Double.toHexString(point.dischargedAh())).append('|')
-				.append(Double.toHexString(point.cellVoltageV())).append('|')
-				.append(point.cellTemperatureC()).append('|').append(point.cellResistanceUohm()).append('|')
-				.append(point.cellSocPct()).append('|').append(point.cellSohPct()).append('|')
-				.append(point.stringVoltageV()).append('|').append(point.averageVoltageV()).append('|')
-				.append(point.quality()).append('|').append(point.cutoff()).append('\n');
-		return sha256(canonical.toString());
+	static List<InitialBaselineCurveIntegrity.Point> integrityPoints(List<CurveSourcePoint> points) {
+		var result = new ArrayList<InitialBaselineCurveIntegrity.Point>(points.size());
+		var orderByCell = new java.util.HashMap<Integer, Integer>();
+		for (var point : points) {
+			int order = orderByCell.merge(point.cellIndex(), 1, Integer::sum) - 1;
+			result.add(new InitialBaselineCurveIntegrity.Point(point.cellIndex(), order, point.sampleId(),
+					point.milestonePercent(), point.dischargedAh() / point.cellUsableCapacityAh() * 100.0,
+					point.dischargedAh(), point.cellVoltageV(), point.cellTemperatureC(), point.cellResistanceUohm(),
+					point.cellSocPct(), point.cellSohPct(), point.stringVoltageV(), point.averageVoltageV(),
+					point.quality(), true, point.cutoff()));
+		}
+		return List.copyOf(result);
 	}
 
-	private record CurveSourcePoint(int cellIndex, long sampleId, double milestonePercent, double dischargedAh,
+	static record CurveSourcePoint(int cellIndex, long sampleId, double milestonePercent, double dischargedAh,
 			double cellVoltageV, Double cellTemperatureC, Integer cellResistanceUohm, Double cellSocPct,
 			Double cellSohPct, Double stringVoltageV, Double averageVoltageV, String quality,
 			double cellUsableCapacityAh, boolean cutoff) {

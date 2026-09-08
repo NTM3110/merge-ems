@@ -3,7 +3,7 @@ package io.openems.edge.controller.tools.bmsmodbus;
 import org.osgi.service.metatype.annotations.AttributeDefinition;
 import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 
-@ObjectClassDefinition(name = "Controller BMS Modbus/TCP Server", description = "Exports BMS calculator snapshots as read-only Modbus input registers.")
+@ObjectClassDefinition(name = "Controller BMS Modbus/TCP Server", description = "Exports legacy calculator snapshots and atomic monitoring frames as read-only Modbus input registers.")
 @interface Config {
 
 	@AttributeDefinition(name = "Component-ID")
