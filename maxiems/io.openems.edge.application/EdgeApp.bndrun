@@ -221,14 +221,8 @@
 	bnd.identity;id='io.openems.edge.timeofusetariff.tibber',\
 	bnd.identity;id='io.openems.edge.victron',\
 	bnd.identity;id='io.openems.edge.weather.openmeteo',\
-	bnd.identity;id='io.openems.edge.bms.huasu.ta',\
-	bnd.identity;id='io.openems.edge.bms.huasu.tc',\
-	bnd.identity;id='io.openems.edge.bms.demo',\
-	bnd.identity;id='io.openems.edge.bms.core',\
-	bnd.identity;id='io.openems.edge.bms.api',\
-	bnd.identity;id='io.openems.edge.bms.platform',\
+	bnd.identity;id='io.openems.edge.bms',\
 	bnd.identity;id='io.openems.edge.modem.4g',\
-	bnd.identity;id='io.openems.edge.controller.tools',\
 	
 
 -runbundles: \
@@ -469,14 +463,8 @@
 	io.openems.wrapper.retrofit-adapter-rxjava3;version=snapshot,\
 	io.openems.wrapper.retrofit-converter-gson;version=snapshot,\
 	io.openems.wrapper.retrofit-converter-scalars;version=snapshot,\
-	io.openems.edge.bms.huasu.ta;version=snapshot,\
-	io.openems.edge.bms.huasu.tc;version=snapshot,\
-	io.openems.edge.bms.demo;version=snapshot,\
-	io.openems.edge.bms.core;version=snapshot,\
-	io.openems.edge.bms.api;version=snapshot,\
-	io.openems.edge.bms.platform;version=snapshot,\
+	io.openems.edge.bms;version=snapshot,\
 	io.openems.edge.modem.4g;version=snapshot,\
-	io.openems.edge.controller.tools;version=snapshot,\
 	io.openems.wrapper.retrofit2;version=snapshot,\
 	io.openems.wrapper.sdnotify;version=snapshot,\
 	io.openems.wrapper.tribuo;version=snapshot,\

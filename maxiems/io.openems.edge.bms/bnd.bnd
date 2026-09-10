@@ -1,0 +1,28 @@
+Bundle-Name: MaxiEMS BMS
+Bundle-Vendor: AT Energy
+Bundle-License: https://opensource.org/licenses/EPL-2.0
+Bundle-Version: 1.0.0.${tstamp}
+
+# One physical BMS bundle. Internal feature implementations and JDBC remain private.
+Private-Package: \
+	io.openems.edge.bms.controllers.*,\
+	io.openems.edge.bms.drivers.*,\
+	io.openems.edge.bms.endpoints.*
+
+Export-Package: \
+	io.openems.edge.bms.contracts.*,\
+	io.openems.edge.bms.model.*
+
+-buildpath: \
+	${buildpath},\
+	com.zaxxer.HikariCP,\
+	io.openems.common,\
+	io.openems.edge.common,\
+	io.openems.edge.bridge.modbus,\
+	io.openems.edge.controller.api,\
+	io.openems.edge.modem.4g,\
+	io.openems.j2mod,\
+	org.postgresql.jdbc,
+
+-testpath: \
+	${testpath}
