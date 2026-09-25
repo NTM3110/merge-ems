@@ -48,7 +48,6 @@ public class StringManagementService implements StringManagementOperations {
 
 	public Detail getData(int stringIndex) throws Exception {
 		var definition = this.stringManager.get(stringIndex);
-		this.stringManager.reconcileCalculator(definition);
 		return this.dataReader.read(definition);
 	}
 

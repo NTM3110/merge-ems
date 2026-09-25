@@ -42,10 +42,54 @@ public final class MonitoringAlarmStore {
 
 	public List<MonitoringAlarmService.AlarmOccurrence> list(String stringKey, boolean includeCleared, int offset,
 			int limit) throws SQLException {
+		return listWithCheckpoint(stringKey, includeCleared, offset, limit).alarms();
+	}
+
+	public MonitoringAlarmService.AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared,
+			int offset, int limit) throws SQLException {
 		if (offset < 0) throw new IllegalArgumentException("Alarm offset must not be negative");
 		if (limit < 1 || limit > 200) throw new IllegalArgumentException("Alarm limit must be between 1 and 200");
 		if (stringKey != null && stringKey.isBlank()) throw new IllegalArgumentException("stringKey must not be blank");
-		try (var connection = this.database.getConnection(); var statement = connection.prepareStatement("""
+		try (var connection = this.database.getConnection()) {
+			connection.setReadOnly(true);
+			connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+			connection.setAutoCommit(false);
+			try {
+				var checkpoint = readProcessorCheckpoint(connection, stringKey);
+				var alarms = readOccurrences(connection, stringKey, includeCleared, offset, limit);
+				connection.commit();
+				return new MonitoringAlarmService.AlarmListResult(alarms, checkpoint);
+			} catch (SQLException | RuntimeException e) {
+				connection.rollback();
+				throw e;
+			}
+		}
+	}
+
+	private static MonitoringAlarmService.ProcessorCheckpoint readProcessorCheckpoint(Connection connection,
+			String stringKey) throws SQLException {
+		if (stringKey == null) return MonitoringAlarmService.ProcessorCheckpoint.unavailable();
+		try (var statement = connection.prepareStatement("""
+			SELECT p.last_publication_generation,p.last_publication_revision,p.updated_at
+			FROM bms.monitoring_alarm_processor_state p
+			JOIN bms.bms_string s ON s.id=p.string_id WHERE s.string_key=?
+			""")) {
+			statement.setString(1, stringKey);
+			try (var rows = statement.executeQuery()) {
+				if (!rows.next()) return MonitoringAlarmService.ProcessorCheckpoint.unavailable();
+				var generation = rows.getObject(1, UUID.class);
+				var revision = (Long) rows.getObject(2);
+				if (generation == null || revision == null) {
+					return MonitoringAlarmService.ProcessorCheckpoint.unavailable();
+				}
+				return new MonitoringAlarmService.ProcessorCheckpoint(generation, revision, instant(rows, 3));
+			}
+		}
+	}
+
+	private static List<MonitoringAlarmService.AlarmOccurrence> readOccurrences(Connection connection,
+			String stringKey, boolean includeCleared, int offset, int limit) throws SQLException {
+		try (var statement = connection.prepareStatement("""
 			SELECT o.id,s.string_key,o.alarm_type,o.subject_key,o.cell_index,o.status,o.condition_active,
 				o.raised_at,o.condition_cleared_at,o.cleared_at,o.acknowledged_at,o.acknowledged_by,
 				o.trigger_observed_value,o.trigger_threshold_value,o.trigger_reason,o.trigger_generation,

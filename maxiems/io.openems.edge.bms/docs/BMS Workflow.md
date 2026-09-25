@@ -297,13 +297,13 @@ Nếu calculator biến mất, monitoring giữ measurement cuối nhưng đánh
 
 |API|Chức năng|
 |---|---|
-|`bms.monitoring.get`|Trả `BmsMonitoringSnapshot` hiện tại|
+|`bms.monitoring.get`|Trả JSON projection của `BmsMonitoringSnapshot` hiện tại (`contractVersion=2`)|
 |`bms.monitoring.alarms.list`|Đọc alarm occurrence/history từ PostgreSQL|
 |`bms.monitoring.alarms.acknowledge`|Ghi acknowledgement|
 
 `bms.monitoring.get` trả:
 
-- Calculation snapshot đầy đủ.
+- Không gửi `calculationSnapshot` gốc; field này chỉ dành cho compatibility consumer nội bộ backend.
 - String measurements.
 - Cell measurements.
 - Reference identity.

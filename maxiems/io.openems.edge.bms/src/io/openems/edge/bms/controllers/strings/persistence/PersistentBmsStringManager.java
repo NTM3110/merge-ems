@@ -31,7 +31,7 @@ public class PersistentBmsStringManager implements BmsStringManager {
 		} catch (Exception e) {
 			// Runtime components must remain available when optional PostgreSQL is down.
 			// The next string mutation or calibration create retries synchronization.
-			this.log.warn("Unable to reconcile BMS string metadata with PostgreSQL during activation", e);
+			this.log.warn("Unable to fully reconcile BMS string runtime components and metadata during activation", e);
 		}
 	}
 
@@ -80,8 +80,31 @@ public class PersistentBmsStringManager implements BmsStringManager {
 
 	@Override
 	public synchronized void reconcile() throws Exception {
-		for (var definition : this.lifecycle.list()) {
-			this.repository.synchronize(definition);
+		var definitions = this.lifecycle.list();
+		Exception failure = null;
+
+		// Repair every runtime first. A PostgreSQL failure must not prevent a later
+		// string from getting its Calculator and Monitoring components repaired.
+		for (var definition : definitions) {
+			try {
+				this.lifecycle.reconcileCalculator(definition);
+			} catch (Exception e) {
+				failure = addReconciliationFailure(failure, "runtime components", definition, e);
+			}
+		}
+
+		// Metadata synchronization is a separate best-effort pass. Continue after a
+		// failed row so activation reports every observed inconsistency truthfully.
+		for (var definition : definitions) {
+			try {
+				this.repository.synchronize(definition);
+			} catch (Exception e) {
+				failure = addReconciliationFailure(failure, "PostgreSQL metadata", definition, e);
+			}
+		}
+
+		if (failure != null) {
+			throw failure;
 		}
 	}
 
@@ -104,8 +127,14 @@ public class PersistentBmsStringManager implements BmsStringManager {
 		}
 	}
 
-	@Override
-	public void reconcileCalculator(Definition definition) throws Exception {
-		this.lifecycle.reconcileCalculator(definition);
+	private static Exception addReconciliationFailure(Exception aggregate, String target, Definition definition,
+			Exception cause) {
+		var contextual = new Exception(
+				"Failed to reconcile " + target + " for BMS string " + definition.stringIndex(), cause);
+		if (aggregate == null) {
+			return contextual;
+		}
+		aggregate.addSuppressed(contextual);
+		return aggregate;
 	}
 }

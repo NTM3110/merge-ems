@@ -80,6 +80,12 @@ public class MonitoringAlarmProcessor implements MonitoringAlarmService {
 	}
 
 	@Override
+	public AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared, int offset, int limit)
+			throws SQLException {
+		return new MonitoringAlarmStore(this.database).listWithCheckpoint(stringKey, includeCleared, offset, limit);
+	}
+
+	@Override
 	public AcknowledgeResult acknowledge(long occurrenceId, String actor,
 			Instant acknowledgedAt) throws SQLException {
 		return new MonitoringAlarmStore(this.database).acknowledge(occurrenceId, actor, acknowledgedAt);

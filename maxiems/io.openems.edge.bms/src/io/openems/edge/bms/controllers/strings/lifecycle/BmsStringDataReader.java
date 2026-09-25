@@ -60,6 +60,7 @@ public class BmsStringDataReader {
 
 		var snapshotCellCountMismatch = snapshot != null && snapshot.configuredCellCount() != definition.cellQty();
 		var usableSnapshot = readinessPending || snapshotCellCountMismatch ? null : snapshot;
+		var usableMonitoring = usableSnapshot == null ? null : monitoring;
 		var cells = new ArrayList<CellData>(definition.cellQty());
 		for (var cellId = 1; cellId <= definition.cellQty(); cellId++) {
 			var cell = usableSnapshot == null ? null : usableSnapshot.cells().get(cellId);
@@ -68,7 +69,8 @@ public class BmsStringDataReader {
 							readinessPending ? "READINESS_PENDING"
 									: snapshotCellCountMismatch ? "CONFIGURATION_MISMATCH" : null)
 					: new CellData(cell.cellId(), cell.voltage(), cell.temperature(), cell.internalResistance(),
-							cell.soc(), cell.soh(), cell.ir(), cell.availabilityWarning()));
+							cell.soc(), cell.soh(), cell.ir(), cell.availabilityWarning(), cell.socEstimator(),
+							cell.sohEstimator()));
 		}
 		var unavailableTaCellIds = cells.stream().filter(cell -> cell.availabilityWarning() != null)
 				.map(CellData::cellId).toList();
@@ -80,7 +82,7 @@ public class BmsStringDataReader {
 			for (var index = 0; index < cells.size(); index++) {
 				var cell = cells.get(index);
 				cells.set(index, new CellData(cell.cellId(), null, null, null, null, null, null,
-						cell.availabilityWarning()));
+						cell.availabilityWarning(), null, null));
 			}
 		}
 		var data = usableSnapshot == null || snapshotStale ? emptyStringData() : stringData(usableSnapshot);
@@ -113,7 +115,7 @@ public class BmsStringDataReader {
 				: readinessPending ? "READINESS PENDING (live values unavailable)"
 				: snapshotStale ? "STALE snapshot " + snapshot.sequence() + " (live values unavailable)"
 						: "ACTIVE snapshot " + snapshot.sequence() + " (" + snapshot.configuredCellCount() + " cells processed)";
-		return new Detail(definition, active, message, data, List.copyOf(cells), status);
+		return new Detail(definition, active, message, data, List.copyOf(cells), status, usableMonitoring);
 	}
 
 	private static StringData stringData(BmsCalculationSnapshot value) {
@@ -121,12 +123,13 @@ public class BmsStringDataReader {
 				value.stringVoltage(), value.midpointVoltage(), value.averageVoltage(), value.averageTemperature(), value.averageResistance(),
 				value.maxVoltage(), value.maxVoltageCellIndex(), value.minVoltage(), value.minVoltageCellIndex(),
 				value.maxTemperature(), value.maxTemperatureCellIndex(), value.minTemperature(), value.minTemperatureCellIndex(),
-				value.maxResistance(), value.maxResistanceCellIndex(), value.minResistance(), value.minResistanceCellIndex());
+				value.maxResistance(), value.maxResistanceCellIndex(), value.minResistance(), value.minResistanceCellIndex(),
+				value.socEstimator(), value.sohEstimator());
 	}
 
 	private static StringData emptyStringData() {
 		return new StringData(null, null, null, null, null, null, null, null, null,
-				null, null, null, null, null, null, null, null, null, null, null, null);
+				null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 	}
 
 	private static String firstNonBlank(String value, String fallback) {

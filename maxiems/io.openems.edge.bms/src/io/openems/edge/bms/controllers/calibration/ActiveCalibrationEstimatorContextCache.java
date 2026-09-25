@@ -21,6 +21,15 @@ public class ActiveCalibrationEstimatorContextCache implements ActiveCalibration
 	}
 
 	void publish(Map<String, ActiveCalibrationEstimatorContext> contexts) {
-		this.byStringKey = Map.copyOf(contexts);
+		var previous = this.byStringKey;
+		var accepted = new java.util.LinkedHashMap<String, ActiveCalibrationEstimatorContext>();
+		for (var entry : contexts.entrySet()) {
+			var context = entry.getValue();
+			if (context == null || !entry.getKey().equals(context.stringKey())) continue;
+			var old = previous.get(entry.getKey());
+			if (context.newerThan(old)) accepted.put(entry.getKey(), context);
+			else if (old != null) accepted.put(entry.getKey(), old);
+		}
+		this.byStringKey = Map.copyOf(accepted);
 	}
 }

@@ -4,16 +4,23 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Field;
+import java.time.Instant;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import org.junit.Test;
 
 import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorQuality;
+import io.openems.edge.bms.model.calibration.InitialBaselineReferenceDataset;
+import io.openems.edge.bms.model.monitoring.BmsCurrentDirectionMapping;
 import io.openems.edge.common.channel.value.Value;
 
 public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
@@ -31,11 +38,28 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 		controller.resetCalculationState();
 		var firstGeneration = field(controller, "snapshotGeneration", UUID.class);
 		setField(controller, "snapshotSequence", 9L);
+		putMapField(controller, "calculatedSocValues", 1, 72d);
+		putMapField(controller, "calculatedSohValues", 1, 90d);
+		setField(controller, "calculatedStringSoc", 72d);
+		setField(controller, "calculatedStringSoh", 90d);
+		setField(controller, "lastCalculationError", "stale failure");
 
 		controller.resetCalculationState();
 
 		assertNotEquals(firstGeneration, field(controller, "snapshotGeneration", UUID.class));
 		assertEquals(0L, field(controller, "snapshotSequence", Long.class).longValue());
+		assertNull(controller.calculatedSoc(1));
+		assertNull(controller.calculatedSoh(1));
+		assertNull(controller.calculatedStringSoc());
+		assertNull(controller.calculatedStringSoh());
+		assertNull(controller.lastCalculationError());
+	}
+
+	private static void putMapField(Object target, String name, Object key, Object value) throws Exception {
+		var declared = target.getClass().getDeclaredField(name);
+		declared.setAccessible(true);
+		var map = declared.get(target);
+		map.getClass().getMethod("put", Object.class, Object.class).invoke(map, key, value);
 	}
 
 	@Test
@@ -93,6 +117,74 @@ public class ControllerBmsHuasuTcBulkCreatorSnapshotTest {
 		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.midpointVoltage(4,
 				new Double[] { 2.2, Double.NaN, 2.4, 2.5 }));
 		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.midpointVoltage(1, new Double[] { 2.2 }));
+	}
+
+	@Test
+	public void missingAmbientDuringStartupRemainsUnavailableWithoutUnboxingNull() {
+		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.ambientTemperature(null, null));
+
+		var previous = new BmsCalculationSnapshot(UUID.randomUUID(), 1, 1_000, 0, 24.5, null, null,
+				BmsCalculationSnapshot.CurrentQuality.MISSING, null, null, null, null, null, null, null, null, null,
+				null, null, null, null, null, null, null, null, null, null, null, Map.of(), null);
+		assertEquals(Double.valueOf(24.5),
+				ControllerBmsHuasuTcBulkCreatorImpl.ambientTemperature(null, previous));
+		assertEquals(Double.valueOf(25.3),
+				ControllerBmsHuasuTcBulkCreatorImpl.ambientTemperature(253, previous));
+	}
+
+	@Test
+	public void baselineAwareStartupWithNoReadyCellsKeepsStringEstimatesUnavailable() {
+		var unavailable = new Double[] { null, null, null };
+		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+				unavailable, 3, true, null, true));
+		assertNull(ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+				unavailable, 3, true, null, false));
+
+		var partial = new Double[] { null, 72d, 81d };
+		assertEquals(Double.valueOf(72d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+				partial, 3, true, null, true));
+		assertEquals(Double.valueOf(72d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+				partial, 3, true, null, false));
+	}
+
+	@Test
+	public void legacyStartupRetainsPreviousStringEstimateUntilCellsAreReady() {
+		var unavailable = new Double[] { null, null };
+		assertEquals(Double.valueOf(64d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+				unavailable, 2, false, 64d, true));
+		assertEquals(Double.valueOf(90d), ControllerBmsHuasuTcBulkCreatorImpl.aggregateStringEstimate(
+				unavailable, 2, false, 90d, false));
+	}
+
+	@Test
+	public void estimatorReferenceIdentityAndFreshnessAreStrictAndDeterministic() {
+		var now = Instant.parse("2026-09-10T00:00:00Z");
+		var curve = new InitialBaselineReferenceDataset.CurveVersion(2, 60, 3, 1, 200, 180, 190,
+				1, 1, "content", now);
+		var dataset = new InitialBaselineReferenceDataset(42, UUID.randomUUID(), "str1", 1, 200, now, now,
+				UUID.randomUUID(), curve, null, null, Map.of(), List.of(), List.of());
+
+		assertEquals("42:2:60:3:content", ControllerBmsHuasuTcBulkCreatorImpl.referenceIdentity(dataset));
+		assertTrue(ControllerBmsHuasuTcBulkCreatorImpl.fresh(now, now.plusSeconds(120).toEpochMilli(), 120));
+		assertFalse(ControllerBmsHuasuTcBulkCreatorImpl.fresh(now, now.plusSeconds(121).toEpochMilli(), 120));
+		assertFalse(ControllerBmsHuasuTcBulkCreatorImpl.fresh(now.plusSeconds(1), now.toEpochMilli(), 120));
+		assertEquals(20d, BmsCurrentDirectionMapping.NEGATIVE.toDomainCurrent(-20d), 0d);
+		assertEquals(20d, BmsCurrentDirectionMapping.POSITIVE.toDomainCurrent(20d), 0d);
+	}
+
+	@Test
+	public void aggregateKeepsProvenanceFromTheExactPublishedCellSet() {
+		var retained = new EstimatorProvenance("BASELINE_COULOMB_COUNTING", "PUBLISHED_BASELINE",
+				EstimatorQuality.RETAINED, "retained cell", null);
+		var fresh = new EstimatorProvenance("BASELINE_COULOMB_COUNTING", "PUBLISHED_BASELINE",
+				EstimatorQuality.VALID, "fresh cell", null);
+		var cells = Map.of(
+				1, new BmsCalculationSnapshot.Cell(1, 2.1, 25d, 1_800, 70d, 80d, null,
+						"MODBUS_COMMUNICATION_FAILED", retained, retained),
+				2, new BmsCalculationSnapshot.Cell(2, 2.2, 25d, 1_800, 75d, 85d, null, null, fresh, fresh));
+
+		assertSame(retained, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(70d, cells, true));
+		assertSame(retained, ControllerBmsHuasuTcBulkCreatorImpl.aggregateProvenance(80d, cells, false));
 	}
 
 	private static long measuredAt(Value<?> value) {

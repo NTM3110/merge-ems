@@ -374,12 +374,17 @@ public class InitialBaselineReferenceDatasetService {
 					point.quality(), point.usable(),
 					point.calibrationSampleId() == cutoffSampleByCell.getOrDefault(point.cellIndex(), -1L)));
 		}
-		var sourcePoints = CalibrationEventStore.integrityPoints(CalibrationEventStore.prepareCurveSourcePoints(
+		var rawSourcePoints = CalibrationEventStore.integrityPoints(CalibrationEventStore.prepareCurveSourcePoints(
 				CalibrationEventStore.loadCurveSourcePoints(connection, curve.calibrationProcessId(),
 						curve.processAttemptNumber(), event.capacityReferenceAh()), event.cellCount()));
-		if (integrityPoints.size() != sourcePoints.size()) {
+		if (integrityPoints.size() != rawSourcePoints.size()) {
 			throw invalid("Stored curve does not match its canonical source samples");
 		}
+		// One-release compatibility: old curves included calculator estimates in the
+		// signed payload; new curves intentionally store them as NULL. Project the
+		// source to the stored schema before comparison/hash. The content hash still
+		// detects any accidental or malicious change to either representation.
+		var sourcePoints = alignDeprecatedEstimates(integrityPoints, rawSourcePoints);
 		for (int index = 0; index < integrityPoints.size(); index++) {
 			if (!sameCurvePoint(integrityPoints.get(index), sourcePoints.get(index))) {
 				throw invalid("Stored curve point does not match its canonical source sample");
@@ -390,6 +395,26 @@ public class InitialBaselineReferenceDatasetService {
 						curve.calibrationProcessId(), curve.processAttemptNumber(), event.capacityReferenceAh(),
 						curve.stringSafeUsableCapacityAh(), curve.allCellsEndpointAh(), curve.cellCount()),
 				curve.pointCount(), endpoints, integrityPoints, sourcePoints, curve.contentHash());
+	}
+
+	static List<InitialBaselineCurveIntegrity.Point> alignDeprecatedEstimates(
+			List<InitialBaselineCurveIntegrity.Point> stored,
+			List<InitialBaselineCurveIntegrity.Point> source) {
+		if (stored.size() != source.size()) {
+			throw invalid("Stored curve does not match its canonical source samples");
+		}
+		var aligned = new ArrayList<InitialBaselineCurveIntegrity.Point>(source.size());
+		for (int index = 0; index < source.size(); index++) {
+			var persisted = stored.get(index);
+			var measured = source.get(index);
+			aligned.add(new InitialBaselineCurveIntegrity.Point(measured.cellIndex(), measured.pointOrder(),
+					measured.sampleId(), measured.milestonePercent(), measured.normalizedActualDodPercent(),
+					measured.dischargedAh(), measured.cellVoltageV(), measured.cellTemperatureC(),
+					measured.cellResistanceUohm(), persisted.cellSocPct() == null ? null : measured.cellSocPct(),
+					persisted.cellSohPct() == null ? null : measured.cellSohPct(), measured.stringVoltageV(),
+					measured.averageVoltageV(), measured.quality(), measured.usable(), measured.cutoff()));
+		}
+		return List.copyOf(aligned);
 	}
 
 	private static boolean sameCurvePoint(InitialBaselineCurveIntegrity.Point stored,

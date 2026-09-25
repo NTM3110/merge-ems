@@ -136,7 +136,9 @@ public class CalibrationEventWorker implements ActiveCalibrationContextProvider 
 		}
 		return new ActiveCalibrationEstimatorContext(event.stringKey(), event.eventId(), event.stageId(),
 				event.processId(), event.processAttemptNumber(), event.configuration().eventType().name(),
-				event.stageType().name(), event.processType(), publishedAt, cells);
+				event.stageType().name(), event.processType(), checkpoint == null ? null : checkpoint.snapshotGeneration(),
+				checkpoint == null ? 0 : checkpoint.snapshotSequence(),
+				checkpoint == null ? 0 : checkpoint.lastCurrentMeasuredAt(), publishedAt, cells);
 	}
 
 	private void process(WorkerEvent event) throws Exception {

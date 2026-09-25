@@ -16,6 +16,7 @@ import io.openems.common.jsonrpc.base.GenericJsonrpcResponseSuccess;
 import io.openems.edge.bms.model.monitoring.ActiveCalibrationContext;
 import io.openems.edge.bms.contracts.monitoring.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.model.snapshot.BmsMonitoringSnapshot;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance;
 import io.openems.edge.bms.model.auth.AuthenticatedPrincipal;
 import io.openems.edge.bms.contracts.auth.PlatformAuthenticationService;
 import io.openems.edge.bms.model.auth.PlatformRole;
@@ -32,8 +33,7 @@ public class BmsMonitoringJsonApi implements JsonApi {
 	public static final String GET = "bms.monitoring.get";
 	public static final String LIST_ALARMS = "bms.monitoring.alarms.list";
 	public static final String ACKNOWLEDGE_ALARM = "bms.monitoring.alarms.acknowledge";
-	public static final int CONTRACT_VERSION = 1;
-	private static final com.google.gson.Gson SNAPSHOT_JSON = new com.google.gson.GsonBuilder().serializeNulls().create();
+	public static final int CONTRACT_VERSION = 2;
 
 	private final CopyOnWriteArrayList<BmsMonitoringSnapshotProvider> providers = new CopyOnWriteArrayList<>();
 
@@ -72,13 +72,14 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		builder.handleRequest(LIST_ALARMS, call -> {
 			var params = call.getRequest().getParams();
 			authorizeRead(params);
-			var values = this.alarms.list(optionalString(params, "stringKey"),
+			var values = this.alarms.listWithCheckpoint(optionalString(params, "stringKey"),
 					optionalBoolean(params, "includeCleared", false), optionalInt(params, "offset", 0),
 					optionalInt(params, "limit", 100));
 			var result = new JsonObject();
 			var array = new JsonArray();
-			values.forEach(value -> array.add(occurrence(value)));
+			values.alarms().forEach(value -> array.add(occurrence(value)));
 			result.add("alarms", array);
+			result.add("processorCheckpoint", processorCheckpoint(values.processorCheckpoint()));
 			return new GenericJsonrpcResponseSuccess(call.getRequest().getId(), result);
 		});
 		builder.handleRequest(ACKNOWLEDGE_ALARM, call -> {
@@ -134,7 +135,7 @@ public class BmsMonitoringJsonApi implements JsonApi {
 				.orElseThrow(() -> new SecurityException("BMS session is invalid or expired"));
 	}
 
-	static JsonObject frame(BmsMonitoringSnapshot value) {
+	public static JsonObject frame(BmsMonitoringSnapshot value) {
 		var json = new JsonObject();
 		json.addProperty("stringKey", value.stringKey());
 		json.addProperty("snapshotGeneration", value.snapshotGeneration().toString());
@@ -147,7 +148,8 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		var evaluations = new JsonObject();
 		value.alarmEvaluations().forEach((alarm, evaluation) -> evaluations.addProperty(alarm.name(), evaluation.name()));
 		json.add("alarmEvaluations", evaluations);
-		json.add("calculationSnapshot", SNAPSHOT_JSON.toJsonTree(value.calculationSnapshot()));
+		json.add("socEstimator", estimator(value.socEstimator()));
+		json.add("sohEstimator", estimator(value.sohEstimator()));
 		json.addProperty("capturedAt", value.capturedAt().toString());
 		json.addProperty("capturedAtEpochMs", value.capturedAt().toEpochMilli());
 		add(json, "currentMeasuredAtEpochMs", value.currentMeasuredAt());
@@ -221,6 +223,30 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		add(json, "socPct", value.socPct());
 		add(json, "sohPct", value.sohPct());
 		add(json, "availabilityWarning", value.availabilityWarning());
+		json.add("socEstimator", estimator(value.socEstimator()));
+		json.add("sohEstimator", estimator(value.sohEstimator()));
+		return json;
+	}
+
+	private static JsonObject estimator(EstimatorProvenance value) {
+		if (value == null) return null;
+		var json = new JsonObject();
+		add(json, "method", value.method());
+		add(json, "state", value.state());
+		json.addProperty("quality", value.quality().name());
+		add(json, "note", value.note());
+		var reference = value.reference();
+		if (reference == null) {
+			json.add("reference", JsonNull.INSTANCE);
+		} else {
+			var identity = new JsonObject();
+			add(identity, "calibrationEventId", reference.calibrationEventId());
+			add(identity, "curveVersionId", reference.curveVersionId());
+			add(identity, "calibrationProcessId", reference.calibrationProcessId());
+			add(identity, "processAttemptNumber", reference.processAttemptNumber());
+			add(identity, "contentHash", reference.contentHash());
+			json.add("reference", identity);
+		}
 		return json;
 	}
 
@@ -311,6 +337,15 @@ public class BmsMonitoringJsonApi implements JsonApi {
 		var transitions = new JsonArray();
 		value.transitions().forEach(transition -> transitions.add(transition(transition)));
 		json.add("transitions", transitions);
+		return json;
+	}
+
+	private static JsonObject processorCheckpoint(MonitoringAlarmService.ProcessorCheckpoint value) {
+		var json = new JsonObject();
+		add(json, "publicationGeneration", value.publicationGeneration() == null ? null
+				: value.publicationGeneration().toString());
+		add(json, "publicationRevision", value.publicationRevision());
+		add(json, "processedAt", value.processedAt());
 		return json;
 	}
 

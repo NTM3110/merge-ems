@@ -61,15 +61,16 @@ public class PostgresStringRepository implements StringRepository {
 				try (var upsert = connection.prepareStatement("""
 						INSERT INTO bms.bms_string(id, string_index, string_key, display_name, cell_count, brand, model,
 							capacity_ah, bridge_id, start_ta_unit_id, cutoff_voltage, float_voltage, boost_voltage,
-							rated_resistance_uohm)
-						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+							rated_resistance_uohm,soc_checkpoint_policy)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 						ON CONFLICT (id) DO UPDATE SET string_index=EXCLUDED.string_index,
 							string_key=EXCLUDED.string_key, display_name=EXCLUDED.display_name,
 							cell_count=EXCLUDED.cell_count, brand=EXCLUDED.brand, model=EXCLUDED.model,
 							capacity_ah=EXCLUDED.capacity_ah, bridge_id=EXCLUDED.bridge_id,
 							start_ta_unit_id=EXCLUDED.start_ta_unit_id, cutoff_voltage=EXCLUDED.cutoff_voltage,
 							float_voltage=EXCLUDED.float_voltage, boost_voltage=EXCLUDED.boost_voltage,
-							rated_resistance_uohm=EXCLUDED.rated_resistance_uohm, updated_at=now()
+							rated_resistance_uohm=EXCLUDED.rated_resistance_uohm,
+							soc_checkpoint_policy=EXCLUDED.soc_checkpoint_policy, updated_at=now()
 						"""); var thresholds = connection.prepareStatement("""
 						INSERT INTO bms.string_threshold(string_id, low_voltage, high_voltage, high_temperature,
 							high_resistance, rated_resistance_uohm)
@@ -85,7 +86,8 @@ public class PostgresStringRepository implements StringRepository {
 					upsert.setDouble(8, source.ratedCapacity()); upsert.setString(9, source.bridgeId());
 					upsert.setInt(10, source.startTaUnitId()); upsert.setDouble(11, source.cutoffVoltage());
 					upsert.setDouble(12, source.floatVoltage()); upsert.setDouble(13, source.boostVoltage());
-					upsert.setDouble(14, source.rNew()); upsert.executeUpdate();
+					upsert.setDouble(14, source.rNew()); upsert.setString(15, source.socCheckpointPolicy().name());
+					upsert.executeUpdate();
 					thresholds.setObject(1, id); thresholds.setDouble(2, source.lowVoltageThreshold());
 					thresholds.setDouble(3, source.highVoltageThreshold());
 					thresholds.setDouble(4, source.highTemperatureThreshold());
@@ -98,7 +100,7 @@ public class PostgresStringRepository implements StringRepository {
 						source.floatVoltage(), source.boostVoltage(), source.rNew(),
 						source.highResistanceThreshold(), source.highTemperatureThreshold(),
 						source.lowVoltageThreshold(), source.highVoltageThreshold(), source.bridgeId(),
-						source.startTaUnitId());
+						source.startTaUnitId(), source.socCheckpointPolicy());
 			} catch (SQLException e) {
 				connection.rollback();
 				throw e;
@@ -119,7 +121,8 @@ public class PostgresStringRepository implements StringRepository {
 				result.getDouble("capacity_ah"), requiredDouble(result, "cutoff_voltage"),
 				requiredDouble(result, "float_voltage"), requiredDouble(result, "boost_voltage"),
 				result.getDouble("rated_resistance_uohm"), result.getDouble("high_resistance"), result.getDouble("high_temperature"),
-				result.getDouble("low_voltage"), result.getDouble("high_voltage"), result.getString("bridge_id"), result.getInt("start_ta_unit_id"));
+				result.getDouble("low_voltage"), result.getDouble("high_voltage"), result.getString("bridge_id"), result.getInt("start_ta_unit_id"),
+				io.openems.edge.bms.model.strings.SocCheckpointPolicy.parse(result.getString("soc_checkpoint_policy")));
 	}
 
 	private static UUID resolveIdentity(java.sql.Connection connection, int stringIndex, String stringKey)

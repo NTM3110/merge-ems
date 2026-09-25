@@ -96,6 +96,51 @@ public class MonitoringAlarmSchemaPostgresTest {
 	}
 
 	@Test
+	public void listCheckpointDistinguishesUnprocessedFromProcessedWithoutAlarmsPerString() throws Exception {
+		var before = this.store.listWithCheckpoint("str1", false, 0, 100);
+		assertTrue(before.alarms().isEmpty());
+		assertEquals(null, before.processorCheckpoint().publicationGeneration());
+		assertEquals(null, before.processorCheckpoint().publicationRevision());
+		assertEquals(null, before.processorCheckpoint().processedAt());
+
+		var publication = UUID.randomUUID();
+		var frame = frame(1, false, OperatingMode.IDLE, 0.0, 90.0, List.of())
+				.withPublication(publication, 3);
+		assertEquals(ProcessResult.PROCESSED,
+				this.store.process(frame, AlarmLifecyclePolicy.defaults(), this.start.plusSeconds(2)));
+		for (var includeCleared : List.of(false, true)) {
+			var result = this.store.listWithCheckpoint("str1", includeCleared, 0, 100);
+			assertTrue(result.alarms().isEmpty());
+			assertEquals(publication, result.processorCheckpoint().publicationGeneration());
+			assertEquals(Long.valueOf(3), result.processorCheckpoint().publicationRevision());
+			assertTrue(result.processorCheckpoint().processedAt() != null);
+		}
+		var secondStringId = UUID.randomUUID();
+		var secondPublication = UUID.randomUUID();
+		try (var connection = this.dataSource.getConnection(); var stringInsert = connection.prepareStatement("""
+			INSERT INTO bms.bms_string(id,string_key,display_name,cell_count)
+			VALUES (?,'str2','String 2',110)
+			"""); var checkpointInsert = connection.prepareStatement("""
+			INSERT INTO bms.monitoring_alarm_processor_state
+			(string_id,last_publication_generation,last_publication_revision) VALUES (?,?,?)
+			""")) {
+			stringInsert.setObject(1, secondStringId);
+			stringInsert.executeUpdate();
+			checkpointInsert.setObject(1, secondStringId);
+			checkpointInsert.setObject(2, secondPublication);
+			checkpointInsert.setLong(3, 12);
+			checkpointInsert.executeUpdate();
+		}
+		var second = this.store.listWithCheckpoint("str2", true, 0, 100);
+		assertEquals(secondPublication, second.processorCheckpoint().publicationGeneration());
+		assertEquals(Long.valueOf(12), second.processorCheckpoint().publicationRevision());
+		assertEquals(publication, this.store.listWithCheckpoint("str1", true, 0, 100)
+				.processorCheckpoint().publicationGeneration());
+		assertEquals(null, this.store.listWithCheckpoint(null, true, 0, 100)
+				.processorCheckpoint().publicationRevision());
+	}
+
+	@Test
 	public void publicationReevaluationDoesNotCountAsMeasurementAndStaleRaisesSensorWithoutReference() throws Exception {
 		var policy = AlarmLifecyclePolicy.defaults();
 		var publication = UUID.randomUUID();

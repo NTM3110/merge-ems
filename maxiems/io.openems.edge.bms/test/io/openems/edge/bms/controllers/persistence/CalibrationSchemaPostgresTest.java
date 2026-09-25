@@ -1156,6 +1156,21 @@ public class CalibrationSchemaPostgresTest {
 		assertTrue(curve.points().get(1).normalizedActualDodPercent() < 100.0);
 		assertEquals(100.0, curve.points().get(2).normalizedActualDodPercent(), 0.000001);
 		assertEquals(partialMeasurement.cells().get(2).voltageV(), curve.points().get(1).cellVoltageV(), 0.0);
+		assertTrue(curve.points().stream().allMatch(value -> value.cellSocPct() == null && value.cellSohPct() == null));
+		try (var connection = this.dataSource.getConnection(); var query = connection.prepareStatement("""
+			SELECT count(*) FILTER (WHERE sample.soc_pct IS NOT NULL),
+				count(*) FILTER (WHERE cell.soc_pct IS NOT NULL OR cell.soh_pct IS NOT NULL)
+			FROM bms.calibration_sample sample
+			LEFT JOIN bms.calibration_cell_sample cell ON cell.calibration_sample_id=sample.id
+			WHERE sample.calibration_event_id=?
+			""")) {
+			query.setLong(1, active.event().id());
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(0, result.getLong(1));
+				assertEquals(0, result.getLong(2));
+			}
+		}
 		var cellTwo = store.curvePoints(active.event().id(), completedDetail.referenceCurve().curveVersionId(), 2, 0, 1);
 		assertEquals(2, cellTwo.total());
 		assertEquals(1, cellTwo.points().size());
@@ -2624,9 +2639,6 @@ public class CalibrationSchemaPostgresTest {
 			throw new UnsupportedOperationException();
 		}
 
-		@Override
-		public void reconcileCalculator(io.openems.edge.bms.model.strings.BmsStringModels.Definition definition) {
-		}
 	}
 
 	private record TestDatabase(PGSimpleDataSource dataSource) implements BmsDatabase {

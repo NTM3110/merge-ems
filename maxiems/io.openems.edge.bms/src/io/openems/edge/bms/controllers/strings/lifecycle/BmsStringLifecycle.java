@@ -22,6 +22,8 @@ import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
 
 import io.openems.common.utils.ConfigUtils;
+import io.openems.edge.bms.controllers.calculation.estimator.EstimatorMode;
+import io.openems.edge.bms.model.discharge.DischargeCurrentDirection;
 import io.openems.edge.bms.model.strings.BmsStringModels.Definition;
 
 /**
@@ -49,7 +51,7 @@ public class BmsStringLifecycle {
 		var definition = new Definition(index, request.stringName(), request.cellQty(), request.cellBrand(), request.cellModel(),
 				request.ratedCapacity(), request.cutoffVoltage(), request.floatVoltage(), request.boostVoltage(), request.rNew(),
 				request.highResistanceThreshold(), request.highTemperatureThreshold(), request.lowVoltageThreshold(),
-				request.highVoltageThreshold(), request.bridgeId(), request.startTaUnitId());
+				request.highVoltageThreshold(), request.bridgeId(), request.startTaUnitId(), request.socCheckpointPolicy());
 		this.validate(definition);
 		this.readinessDiagnostics.start("CREATE", definition, Set.of());
 		return this.createComponents(definition);
@@ -137,6 +139,8 @@ public class BmsStringLifecycle {
 		desired.put(calculatorId, new DesiredConfiguration(CALCULATOR_FACTORY, calculatorId, null, null, 0, false));
 		var monitoringId = "ctrlBmsMonitoring-" + definition.id();
 		desired.put(monitoringId, new DesiredConfiguration(MONITORING_FACTORY, monitoringId, null, null, 0, false));
+		var dischargeCurrentDirection = existingDirection(byId.get(monitoringId));
+		var estimatorMode = existingEstimatorMode(byId.get(calculatorId));
 
 		var retained = new LinkedHashSet<String>();
 		var updates = new ArrayList<ConfigurationMutation>();
@@ -162,6 +166,10 @@ public class BmsStringLifecycle {
 			}
 			retained.add(entry.getKey());
 			var expected = this.desiredProperties(primary, entry.getValue(), definition, false);
+			if (CALCULATOR_FACTORY.equals(entry.getValue().factoryPid())) {
+				expected.put("dischargeCurrentDirection", dischargeCurrentDirection);
+				expected.put("estimatorMode", estimatorMode);
+			}
 			if (!propertiesMatch(primary.getProperties(), expected)) {
 				var merged = copyProperties(primary.getProperties());
 				putAll(merged, expected);
@@ -175,6 +183,51 @@ public class BmsStringLifecycle {
 		deletes.sort(Comparator.comparing(Configuration::getPid));
 		return new ReconciliationPlan(definition, List.copyOf(updates), List.copyOf(creates), List.copyOf(deletes),
 				Set.copyOf(retained));
+	}
+
+	private static String existingDirection(List<Configuration> monitoringConfigurations) {
+		var direction = validDirection(monitoringConfigurations);
+		return direction == null ? DischargeCurrentDirection.NEGATIVE.name() : direction;
+	}
+
+	private static String existingDirection(List<Configuration> monitoringConfigurations,
+			List<Configuration> calculatorConfigurations) {
+		var direction = validDirection(monitoringConfigurations);
+		if (direction == null) {
+			direction = validDirection(calculatorConfigurations);
+		}
+		return direction == null ? DischargeCurrentDirection.NEGATIVE.name() : direction;
+	}
+
+	private static String validDirection(List<Configuration> configurations) {
+		if (configurations == null) return null;
+		for (var configuration : configurations) {
+			var properties = configuration.getProperties();
+			if (properties == null) continue;
+			var direction = properties.get("dischargeCurrentDirection");
+			if (direction == null) continue;
+			try {
+				return DischargeCurrentDirection.parse(string(direction)).name();
+			} catch (IllegalArgumentException ignored) {
+				// Missing/obsolete values are repaired to a valid persisted direction.
+			}
+		}
+		return null;
+	}
+
+	private static String existingEstimatorMode(List<Configuration> calculatorConfigurations) {
+		if (calculatorConfigurations != null) {
+			for (var configuration : calculatorConfigurations) {
+				var properties = configuration.getProperties();
+				if (properties == null || properties.get("estimatorMode") == null) continue;
+				try {
+					return EstimatorMode.parse(String.valueOf(properties.get("estimatorMode"))).name();
+				} catch (IllegalArgumentException ignored) {
+					// Reconcile obsolete/invalid values to the supported automatic policy.
+				}
+			}
+		}
+		return EstimatorMode.AUTO.name();
 	}
 
 	private Dictionary<String, Object> desiredProperties(Configuration configuration, DesiredConfiguration desired,
@@ -302,40 +355,48 @@ public class BmsStringLifecycle {
 	 */
 	public synchronized void reconcileCalculator(Definition definition) throws Exception {
 		var calculatorId = "ctrlBmsHuasuCalc-" + definition.id();
-		var filter = "(&(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + CALCULATOR_FACTORY + ")(id="
+		var calculatorFilter = "(&(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + CALCULATOR_FACTORY + ")(id="
 				+ calculatorId + "))";
-		var configurations = this.configurationAdmin.listConfigurations(filter);
-		if (configurations == null || configurations.length == 0) {
-			var calculator = this.configurationAdmin.createFactoryConfiguration(CALCULATOR_FACTORY, "?");
-			calculator.update(calculatorProperties(definition));
-			this.reconcileMonitoring(definition);
-			return;
-		}
+		var calculators = this.configurationAdmin.listConfigurations(calculatorFilter);
+		calculators = calculators == null ? new Configuration[0] : calculators;
 
+		var monitoringId = "ctrlBmsMonitoring-" + definition.id();
+		var monitoringFilter = "(&(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + MONITORING_FACTORY + ")(id="
+				+ monitoringId + "))";
+		var monitoring = this.configurationAdmin.listConfigurations(monitoringFilter);
+		monitoring = monitoring == null ? new Configuration[0] : monitoring;
+
+		var direction = existingDirection(List.of(monitoring), List.of(calculators));
+		var estimatorMode = existingEstimatorMode(List.of(calculators));
 		var expected = calculatorProperties(definition);
-		var primary = configurations[0];
-		if (!calculatorMatches(primary.getProperties(), expected)) {
-			var merged = copyProperties(primary.getProperties());
-			putAll(merged, expected);
-			primary.update(merged);
+		expected.put("dischargeCurrentDirection", direction);
+		expected.put("estimatorMode", estimatorMode);
+		if (calculators.length == 0) {
+			var calculator = this.configurationAdmin.createFactoryConfiguration(CALCULATOR_FACTORY, "?");
+			calculator.update(expected);
+		} else {
+			var primary = calculators[0];
+			if (!calculatorMatches(primary.getProperties(), expected)) {
+				var merged = copyProperties(primary.getProperties());
+				putAll(merged, expected);
+				primary.update(merged);
+			}
+			// Duplicate configurations with the same component ID cannot be activated
+			// reliably. Keep one authoritative instance for this string.
+			for (var i = 1; i < calculators.length; i++) {
+				calculators[i].delete();
+			}
 		}
-		// Duplicate configurations with the same component ID cannot be activated
-		// reliably. Keep one authoritative instance for this string.
-		for (var i = 1; i < configurations.length; i++) {
-			configurations[i].delete();
-		}
-		this.reconcileMonitoring(definition);
+		this.reconcileMonitoring(definition, direction, monitoring);
 	}
 
-	private void reconcileMonitoring(Definition definition) throws Exception {
-		var monitoringId = "ctrlBmsMonitoring-" + definition.id();
-		var filter = "(&(" + ConfigurationAdmin.SERVICE_FACTORYPID + "=" + MONITORING_FACTORY + ")(id="
-				+ monitoringId + "))";
-		var configurations = this.configurationAdmin.listConfigurations(filter);
+	private void reconcileMonitoring(Definition definition, String direction, Configuration[] configurations)
+			throws Exception {
 		var expected = monitoringProperties(definition, false);
-		if (configurations == null || configurations.length == 0) {
+		expected.put("dischargeCurrentDirection", direction);
+		if (configurations.length == 0) {
 			var monitoring = this.configurationAdmin.createFactoryConfiguration(MONITORING_FACTORY, "?");
-			monitoring.update(monitoringProperties(definition, true));
+			monitoring.update(expected);
 			return;
 		}
 		var primary = configurations[0];
@@ -407,11 +468,14 @@ public class BmsStringLifecycle {
 		properties.put("modbusId", definition.bridgeId());
 		properties.put("startUnitId", definition.startTaUnitId());
 		properties.put("stringId", String.valueOf(definition.stringIndex()));
+		properties.put("stringKey", definition.id());
 		properties.put("cellCapacityAh", Math.max(1, (int) Math.round(definition.ratedCapacity())));
 		properties.put("cellCutoffVoltage", definition.cutoffVoltage());
 		properties.put("cellFloatVoltage", definition.floatVoltage());
 		properties.put("ratedResistanceUohm", Math.max(1, (int) Math.round(definition.rNew())));
+		properties.put("estimatorMode", EstimatorMode.AUTO.name());
 		properties.put("dischargeCurrentDirection", "NEGATIVE");
+		properties.put("socCheckpointPolicy", definition.socCheckpointPolicy().name());
 		return properties;
 	}
 
@@ -455,6 +519,7 @@ public class BmsStringLifecycle {
 		properties.put("maxiems.highResistanceThreshold", definition.highResistanceThreshold()); properties.put("maxiems.highTemperatureThreshold", definition.highTemperatureThreshold());
 		properties.put("maxiems.lowVoltageThreshold", definition.lowVoltageThreshold()); properties.put("maxiems.highVoltageThreshold", definition.highVoltageThreshold());
 		properties.put("maxiems.startTaUnitId", definition.startTaUnitId());
+		properties.put("maxiems.socCheckpointPolicy", definition.socCheckpointPolicy().name());
 	}
 
 	private static Definition fromProperties(int index, Dictionary<String, Object> properties) {
@@ -462,7 +527,8 @@ public class BmsStringLifecycle {
 				string(properties.get("maxiems.cellBrand")), string(properties.get("maxiems.cellModel")), decimal(properties.get("maxiems.ratedCapacity")),
 				decimal(properties.get("maxiems.cutoffVoltage")), decimal(properties.get("maxiems.floatVoltage")), decimal(properties.get("maxiems.boostVoltage")),
 				decimal(properties.get("maxiems.rNew")), decimal(properties.get("maxiems.highResistanceThreshold")), decimal(properties.get("maxiems.highTemperatureThreshold")),
-				decimal(properties.get("maxiems.lowVoltageThreshold")), decimal(properties.get("maxiems.highVoltageThreshold")), string(properties.get("modbusId")), integer(properties.get("maxiems.startTaUnitId")));
+				decimal(properties.get("maxiems.lowVoltageThreshold")), decimal(properties.get("maxiems.highVoltageThreshold")), string(properties.get("modbusId")), integer(properties.get("maxiems.startTaUnitId")),
+				io.openems.edge.bms.model.strings.SocCheckpointPolicy.parse(string(properties.get("maxiems.socCheckpointPolicy"))));
 	}
 
 	private static String string(Object value) { return string(value, ""); }

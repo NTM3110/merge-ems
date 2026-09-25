@@ -138,6 +138,8 @@ public class CalibrationJsonApiTest {
 		assertEquals(1, result.getAsJsonArray("points").size());
 		assertEquals(55.5556, result.getAsJsonArray("points").get(0).getAsJsonObject()
 				.get("normalizedActualDodPercent").getAsDouble(), 0.000001);
+		assertTrue(result.getAsJsonArray("points").get(0).getAsJsonObject().get("cellSocPct").isJsonNull());
+		assertTrue(result.getAsJsonArray("points").get(0).getAsJsonObject().get("cellSohPct").isJsonNull());
 	}
 
 	@Test
@@ -617,7 +619,7 @@ public class CalibrationJsonApiTest {
 			var metadata = new ReferenceCurve(91, eventId, STRING_ID, 7, 17, 0, 1, 200, 180, 184,
 					110, 1, "abc", Instant.parse("2026-08-27T00:00:00Z"), true);
 			var point = new CurvePoint(91, 7, 0, 501, 50, 55.5556, 100, 2.04, 25.1, 1800,
-					44.4, 88.1, 224.4, 2.04, "VALID", true);
+					null, null, 224.4, 2.04, "VALID", true);
 			return new CurvePointPage(metadata, offset, limit, 1, List.of(point));
 		}
 	}

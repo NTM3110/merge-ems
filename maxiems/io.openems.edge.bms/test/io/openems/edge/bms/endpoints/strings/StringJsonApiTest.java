@@ -7,7 +7,9 @@ import static org.junit.Assert.assertTrue;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -23,11 +25,18 @@ import io.openems.edge.bms.contracts.auth.PlatformAuthenticationService;
 import io.openems.edge.bms.contracts.strings.StringManagementOperations;
 import io.openems.edge.bms.model.auth.AuthenticatedPrincipal;
 import io.openems.edge.bms.model.auth.PlatformRole;
+import io.openems.edge.bms.model.monitoring.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.model.strings.BmsStringModels.CalculationStatus;
 import io.openems.edge.bms.model.strings.BmsStringModels.CellData;
 import io.openems.edge.bms.model.strings.BmsStringModels.Definition;
 import io.openems.edge.bms.model.strings.BmsStringModels.Detail;
 import io.openems.edge.bms.model.strings.BmsStringModels.StringData;
+import io.openems.edge.bms.model.strings.SocCheckpointPolicy;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorQuality;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorReferenceIdentity;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.CurrentQuality;
+import io.openems.edge.bms.model.snapshot.BmsMonitoringSnapshot;
 import io.openems.edge.common.jsonapi.Call;
 import io.openems.edge.common.jsonapi.JsonApiBuilder;
 
@@ -70,10 +79,17 @@ public class StringJsonApiTest {
 
 		var detail = call(builder, StringJsonApi.GET_DATA, indexParams()).getAsJsonObject("result");
 		assertEquals("str1", detail.get("id").getAsString());
+		assertEquals("DISABLED", detail.get("socCheckpointPolicy").getAsString());
 		assertEquals(126.2, detail.getAsJsonObject("stringData").get("midpointVoltage").getAsDouble(), 0.001);
 		assertEquals(7, detail.getAsJsonObject("calculationStatus").get("snapshotSequence").getAsLong());
+		assertTrue(detail.get("monitoring").isJsonNull());
 		assertEquals("TA warning", detail.getAsJsonArray("cellsData").get(0).getAsJsonObject()
 				.get("availabilityWarning").getAsString());
+		assertEquals("AUTHORITATIVE_BASELINE", detail.getAsJsonObject("stringData")
+				.getAsJsonObject("sohEstimator").get("method").getAsString());
+		assertEquals(42, detail.getAsJsonArray("cellsData").get(0).getAsJsonObject()
+				.getAsJsonObject("sohEstimator").getAsJsonObject("reference")
+				.get("calibrationEventId").getAsLong());
 
 		var readiness = call(builder, StringJsonApi.READINESS, indexParams()).getAsJsonObject("result")
 				.getAsJsonObject("trace");
@@ -81,12 +97,40 @@ public class StringJsonApiTest {
 		assertEquals("UPDATE", readiness.get("operation").getAsString());
 
 		call(builder, StringJsonApi.CREATE, mutationParams(false));
-		call(builder, StringJsonApi.UPDATE, mutationParams(true));
+		var update = mutationParams(true);
+		update.addProperty("socCheckpointPolicy", "PERSIST_DATABASE");
+		call(builder, StringJsonApi.UPDATE, update);
 		call(builder, StringJsonApi.LIST, tokenParams());
 		call(builder, StringJsonApi.DELETE, indexParams());
 		assertEquals(1, operations.creates);
 		assertEquals(1, operations.updates);
+		assertEquals(SocCheckpointPolicy.PERSIST_DATABASE, operations.lastUpdate.socCheckpointPolicy());
 		assertEquals(1, operations.deletes);
+	}
+
+	@Test
+	public void getDataMonitoringProjectionKeepsTheCapturedFrameIdentity() throws Exception {
+		var source = detail();
+		var generation = UUID.randomUUID();
+		var frame = new BmsMonitoringSnapshot("str1", generation, 7, Instant.ofEpochMilli(10), 10L,
+				CurrentQuality.FRESH, false, null,
+				new BmsMonitoringSnapshot.StringMeasurements(253d, 126.2, null, null, null, null,
+						null, null, null, null, null, null, null, null, null, null, null),
+				Map.of(), null, null, null, BmsCurrentDirectionMapping.POSITIVE, Set.of(), 0,
+				List.of(), null);
+		var withFrame = new Detail(source.definition(), source.active(), source.statusMessage(),
+				source.stringData(), source.cellsData(), source.calculationStatus(), frame);
+		var mapper = StringJsonApi.class.getDeclaredMethod("detail", Detail.class);
+		mapper.setAccessible(true);
+		var json = (JsonObject) mapper.invoke(null, withFrame);
+		var monitoring = json.getAsJsonObject("monitoring");
+		assertEquals(7L, monitoring.get("sourceSequence").getAsLong());
+		assertEquals(generation.toString(), monitoring.get("sourceGeneration").getAsString());
+		assertEquals(7L, json.getAsJsonObject("calculationStatus").get("snapshotSequence").getAsLong());
+		assertEquals(253d, json.getAsJsonObject("stringData").get("stringVoltage").getAsDouble(), 0.001);
+		assertTrue(!monitoring.has("measurements"));
+		assertTrue(!monitoring.has("cells"));
+		assertTrue(!monitoring.has("calculationSnapshot"));
 	}
 
 	private static JsonObject call(JsonApiBuilder builder, String method, JsonObject params) throws Exception {
@@ -146,10 +190,15 @@ public class StringJsonApiTest {
 	}
 
 	private static Detail detail() {
+		var reference = new EstimatorReferenceIdentity(42L, 2L, 100L, 1, "curve-hash");
+		var soc = new EstimatorProvenance("COULOMB_COUNT", "PUBLISHED_BASELINE",
+				EstimatorQuality.AUTHORITATIVE, "published", reference);
+		var soh = new EstimatorProvenance("AUTHORITATIVE_BASELINE", "PUBLISHED_BASELINE",
+				EstimatorQuality.AUTHORITATIVE, "published", reference);
 		return new Detail(definition(), true, "ACTIVE",
 				new StringData(25d, -0.15, 99d, 90d, 253d, 126.2, 2.3, 25d, 1800d, 2.3, 1,
-						2.3, 1, 25d, 1, 25d, 1, 1800, 1, 1800, 1),
-				List.of(new CellData(1, 2.3, 25d, 1800, 99d, 90d, 0.004, "TA warning")),
+						2.3, 1, 25d, 1, 25d, 1, 1800, 1, 1800, 1, soc, soh),
+				List.of(new CellData(1, 2.3, 25d, 1800, 99d, 90d, 0.004, "TA warning", soc, soh)),
 				new CalculationStatus(true, 1, 1, 1.8, 2.3, 1800, null, 7L, 10L, 0, false,
 						5L, List.of(), null));
 	}
@@ -158,9 +207,10 @@ public class StringJsonApiTest {
 		private int creates;
 		private int updates;
 		private int deletes;
+		private Definition lastUpdate;
 
 		@Override public Detail create(Definition request) { this.creates++; return detail(); }
-		@Override public Detail update(Definition request) { this.updates++; return detail(); }
+		@Override public Detail update(Definition request) { this.updates++; this.lastUpdate = request; return detail(); }
 		@Override public List<Definition> list() { return List.of(definition()); }
 		@Override public Detail getData(int stringIndex) { return detail(); }
 		@Override public Readiness readiness(int stringIndex) {

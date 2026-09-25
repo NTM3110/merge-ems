@@ -3,6 +3,7 @@ package io.openems.edge.bms.contracts.monitoring;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 import io.openems.edge.bms.model.monitoring.ActiveCalibrationContext;
 import io.openems.edge.bms.model.snapshot.BmsMonitoringSnapshot;
@@ -31,7 +32,24 @@ public interface MonitoringAlarmService {
 		}
 	}
 
+	/** Last publication committed by the alarm processor for one string. */
+	record ProcessorCheckpoint(UUID publicationGeneration, Long publicationRevision, Instant processedAt) {
+		public static ProcessorCheckpoint unavailable() {
+			return new ProcessorCheckpoint(null, null, null);
+		}
+	}
+
+	record AlarmListResult(List<AlarmOccurrence> alarms, ProcessorCheckpoint processorCheckpoint) {
+		public AlarmListResult {
+			alarms = List.copyOf(alarms);
+		}
+	}
+
 	List<AlarmOccurrence> list(String stringKey, boolean includeCleared, int offset, int limit) throws SQLException;
+
+	/** Read occurrences and the processing watermark from one database snapshot. */
+	AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared, int offset, int limit)
+			throws SQLException;
 
 	AcknowledgeResult acknowledge(long occurrenceId, String actor, Instant acknowledgedAt) throws SQLException;
 }

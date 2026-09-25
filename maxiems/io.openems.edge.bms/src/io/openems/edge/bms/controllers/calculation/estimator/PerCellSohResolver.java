@@ -19,11 +19,12 @@ public final class PerCellSohResolver {
 			ActiveCalibrationEstimatorContext active) {
 		if (baseline != null) {
 			var capacity = baseline.cellCapacityReferences().get(cellIndex);
-			if (capacity == null || !validCapacity(capacity.measuredCellCapacityAh()) || !validCapacity(ratedCapacityAh)) {
+			if (!validPublishedBaseline(baseline) || capacity == null
+					|| !validCapacity(capacity.measuredCellCapacityAh()) || !validCapacity(ratedCapacityAh)) {
 				return unavailable("Published Initial Baseline has no valid capacity for cell " + cellIndex,
 						baseline.calibrationEventId(), baseline.curve() == null ? null : baseline.curve().calibrationProcessId());
 			}
-			return new SohResult(capacity.measuredCellCapacityAh() / ratedCapacityAh * 100d,
+			return new SohResult(clampPercent(capacity.measuredCellCapacityAh() / ratedCapacityAh * 100d),
 					SohResult.Method.AUTHORITATIVE_BASELINE, SohResult.Quality.AUTHORITATIVE, BASELINE_NOTE,
 					baseline.calibrationEventId(), baseline.curve() == null ? null : baseline.curve().calibrationProcessId());
 		}
@@ -35,7 +36,7 @@ public final class PerCellSohResolver {
 					return unavailable("Initial Baseline cutoff capacity is invalid", active.calibrationEventId(),
 							active.calibrationProcessId());
 				}
-				return new SohResult(progress.cutoffCapacityAh() / ratedCapacityAh * 100d,
+				return new SohResult(clampPercent(progress.cutoffCapacityAh() / ratedCapacityAh * 100d),
 						SohResult.Method.IN_PROGRESS_CAPACITY, SohResult.Quality.PROVISIONAL, IN_PROGRESS_NOTE,
 						active.calibrationEventId(), active.calibrationProcessId());
 			}
@@ -62,6 +63,16 @@ public final class PerCellSohResolver {
 
 	private static boolean validCapacity(Double value) {
 		return value != null && Double.isFinite(value) && value > 0;
+	}
+
+	private static boolean validPublishedBaseline(InitialBaselineReferenceDataset baseline) {
+		return baseline.completedAt() != null && baseline.approvedAt() != null && baseline.approvedBy() != null
+				&& baseline.curve() != null && baseline.curve().publishedAt() != null
+				&& baseline.curve().contentHash() != null && !baseline.curve().contentHash().isBlank();
+	}
+
+	private static double clampPercent(double value) {
+		return Math.max(0d, Math.min(100d, value));
 	}
 
 	private static SohResult unavailable(String note, Long eventId, Long processId) {

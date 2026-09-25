@@ -15,6 +15,9 @@ import org.junit.Test;
 
 import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot;
 import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.CurrentQuality;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorQuality;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorReferenceIdentity;
 import io.openems.edge.bms.model.monitoring.ActiveCalibrationContext;
 import io.openems.edge.bms.model.monitoring.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.model.snapshot.BmsMonitoringSnapshot.Alarm;
@@ -72,7 +75,7 @@ public class BmsMonitoringEvaluatorTest {
 				mode(snapshot, OperatingMode.FLOAT), now);
 
 		assertEquals(-10_500.0, frame.string().batteryPowerW(), 0.0);
-		assertEquals(87.5, frame.string().batterySohPct(), 0.0);
+		assertEquals(90.0, frame.string().batterySohPct(), 0.0);
 		assertEquals(80.0, frame.string().minimumCellSohPct(), 0.0);
 		assertTrue(frame.activeAlarms().contains(Alarm.CELL_RESISTANCE));
 		assertTrue(frame.activeAlarms().contains(Alarm.FLOAT_CHARGE_OVERCURRENT));
@@ -83,6 +86,83 @@ public class BmsMonitoringEvaluatorTest {
 		assertEquals(BmsCurrentDirectionMapping.NEGATIVE, frame.currentDirectionMapping());
 		assertTrue((frame.alarmMask() & Alarm.CELL_RESISTANCE.mask()) != 0);
 		assertFalse(frame.stale());
+	}
+
+	@Test
+	public void copiesEstimatorProvenanceWithoutRecomputingTheCalculationGeneration() {
+		long now = 1_000_000L;
+		var source = snapshot(now, 210.0, 0.1, 1_800, 95.0);
+		var reference = new EstimatorReferenceIdentity(42L, 3L, 2L, 0, "hash");
+		var soc = new EstimatorProvenance("COULOMB_COUNT", "PUBLISHED_BASELINE",
+				EstimatorQuality.AUTHORITATIVE, "published", reference);
+		var soh = new EstimatorProvenance("AUTHORITATIVE_BASELINE", "PUBLISHED_BASELINE",
+				EstimatorQuality.AUTHORITATIVE, "published", reference);
+		var cell = source.cells().get(1);
+		var enrichedCell = new BmsCalculationSnapshot.Cell(cell.cellId(), cell.voltage(), cell.temperature(),
+				cell.internalResistance(), cell.soc(), cell.soh(), cell.ir(), cell.availabilityWarning(), soc, soh);
+		var enriched = new BmsCalculationSnapshot(source.generation(), source.sequence(), source.capturedAt(),
+				source.configuredCellCount(), source.ambientTemperature(), source.stringCurrent(), source.currentMeasuredAt(),
+				source.currentQuality(), source.currentWarning(), source.stringSoc(), 79.0, source.stringVoltage(),
+				source.midpointVoltage(), source.averageVoltage(), source.averageTemperature(), source.averageResistance(),
+				source.maxVoltage(), source.maxVoltageCellIndex(), source.minVoltage(), source.minVoltageCellIndex(),
+				source.maxTemperature(), source.maxTemperatureCellIndex(), source.minTemperature(),
+				source.minTemperatureCellIndex(), source.maxResistance(), source.maxResistanceCellIndex(),
+				source.minResistance(), source.minResistanceCellIndex(), Map.of(1, enrichedCell, 2, source.cells().get(2)),
+				source.stringWarning(), soc, soh);
+		var frame = BmsMonitoringEvaluator.evaluate("str1", enriched, baseline(), ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.NEGATIVE,
+				mode(enriched, OperatingMode.IDLE), now);
+		assertSame(enriched, frame.calculationSnapshot());
+		assertSame(soc, frame.socEstimator());
+		assertSame(soh, frame.sohEstimator());
+		assertSame(soc, frame.cells().get(1).socEstimator());
+		assertSame(soh, frame.cells().get(1).sohEstimator());
+		assertEquals(79.0, frame.string().batterySohPct(), 0.0);
+	}
+
+	@Test
+	public void unavailableSocProvenanceSuspendsLowSocInsteadOfClearingIt() {
+		long now = 1_000_000L;
+		var source = snapshot(now, 210.0, 0.1, 1_800, 95.0);
+		var unavailable = new EstimatorProvenance("UNAVAILABLE", "UNAVAILABLE", EstimatorQuality.UNAVAILABLE,
+				"reference unavailable", null);
+		var enriched = new BmsCalculationSnapshot(source.generation(), source.sequence(), source.capturedAt(),
+				source.configuredCellCount(), source.ambientTemperature(), source.stringCurrent(), source.currentMeasuredAt(),
+				source.currentQuality(), source.currentWarning(), 10.0, source.stringSoh(), source.stringVoltage(),
+				source.midpointVoltage(), source.averageVoltage(), source.averageTemperature(), source.averageResistance(),
+				source.maxVoltage(), source.maxVoltageCellIndex(), source.minVoltage(), source.minVoltageCellIndex(),
+				source.maxTemperature(), source.maxTemperatureCellIndex(), source.minTemperature(),
+				source.minTemperatureCellIndex(), source.maxResistance(), source.maxResistanceCellIndex(),
+				source.minResistance(), source.minResistanceCellIndex(), source.cells(), source.stringWarning(), unavailable,
+				source.sohEstimator());
+		var frame = BmsMonitoringEvaluator.evaluate("str1", enriched, null, ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.NEGATIVE,
+				mode(enriched, OperatingMode.IDLE), now);
+		assertFalse(frame.activeAlarms().contains(Alarm.LOW_SOC));
+		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_SOC));
+	}
+
+	@Test
+	public void unavailableSocProvenanceDoesNotPublishRemainingDischargeTime() {
+		long now = 1_000_000L;
+		var source = snapshot(now, 210.0, -20.0, 1_800, 95.0);
+		var unavailable = new EstimatorProvenance("UNAVAILABLE", "UNAVAILABLE", EstimatorQuality.UNAVAILABLE,
+				"capacity unavailable", null);
+		var enriched = new BmsCalculationSnapshot(source.generation(), source.sequence(), source.capturedAt(),
+				source.configuredCellCount(), source.ambientTemperature(), source.stringCurrent(), source.currentMeasuredAt(),
+				source.currentQuality(), source.currentWarning(), 50.0, source.stringSoh(), source.stringVoltage(),
+				source.midpointVoltage(), source.averageVoltage(), source.averageTemperature(), source.averageResistance(),
+				source.maxVoltage(), source.maxVoltageCellIndex(), source.minVoltage(), source.minVoltageCellIndex(),
+				source.maxTemperature(), source.maxTemperatureCellIndex(), source.minTemperature(),
+				source.minTemperatureCellIndex(), source.maxResistance(), source.maxResistanceCellIndex(),
+				source.minResistance(), source.minResistanceCellIndex(), source.cells(), source.stringWarning(), unavailable,
+				source.sohEstimator());
+		var frame = BmsMonitoringEvaluator.evaluate("str1", enriched, baseline(), ActiveCalibrationContext.none(),
+				BmsMonitoringPolicy.defaults(), BmsCurrentDirectionMapping.NEGATIVE,
+				mode(enriched, OperatingMode.DISCHARGING), now);
+
+		assertNull(frame.string().remainingDischargeHours());
+		assertEquals(AlarmEvaluation.UNAVAILABLE, frame.alarmEvaluations().get(Alarm.LOW_SOC));
 	}
 
 	@Test

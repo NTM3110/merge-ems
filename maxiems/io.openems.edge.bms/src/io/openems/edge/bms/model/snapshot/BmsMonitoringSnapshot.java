@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.CurrentQuality;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance;
 
 /** One atomic monitoring result derived from one calculator snapshot. */
 public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, long snapshotSequence,
@@ -20,13 +21,29 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		BmsCurrentDirectionMapping currentDirectionMapping,
 		Set<Alarm> activeAlarms, int alarmMask, List<AlarmDetail> alarmDetails, String qualityWarning,
 		BmsCalculationSnapshot calculationSnapshot, UUID publicationGeneration, long publicationRevision,
-		Map<Alarm, AlarmEvaluation> alarmEvaluations) {
+		Map<Alarm, AlarmEvaluation> alarmEvaluations, EstimatorProvenance socEstimator,
+		EstimatorProvenance sohEstimator) {
 
 	public BmsMonitoringSnapshot {
 		cells = Map.copyOf(cells);
 		activeAlarms = Set.copyOf(activeAlarms);
 		alarmDetails = List.copyOf(alarmDetails);
 		alarmEvaluations = Map.copyOf(alarmEvaluations);
+	}
+
+	/** Compatibility constructor for callers using the pre-estimator contract. */
+	public BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, long snapshotSequence,
+			Instant capturedAt, Long currentMeasuredAt, CurrentQuality currentQuality, boolean stale,
+			ReferenceIdentity reference, StringMeasurements string, Map<Integer, CellMeasurements> cells,
+			AppliedThresholds thresholds, ActiveCalibrationContext activeCalibration, ModeEvidence operatingMode,
+			BmsCurrentDirectionMapping currentDirectionMapping, Set<Alarm> activeAlarms, int alarmMask,
+			List<AlarmDetail> alarmDetails, String qualityWarning, BmsCalculationSnapshot calculationSnapshot,
+			UUID publicationGeneration, long publicationRevision, Map<Alarm, AlarmEvaluation> alarmEvaluations) {
+		this(stringKey, snapshotGeneration, snapshotSequence, capturedAt, currentMeasuredAt, currentQuality, stale,
+				reference, string, cells, thresholds, activeCalibration, operatingMode, currentDirectionMapping,
+				activeAlarms, alarmMask, alarmDetails, qualityWarning, calculationSnapshot, publicationGeneration,
+				publicationRevision, alarmEvaluations, calculationSnapshot == null ? null : calculationSnapshot.socEstimator(),
+				calculationSnapshot == null ? null : calculationSnapshot.sohEstimator());
 	}
 
 	/** Compatibility constructor for the original monitoring contract. */
@@ -39,7 +56,7 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 		this(stringKey, snapshotGeneration, snapshotSequence, capturedAt, currentMeasuredAt, currentQuality, stale,
 				reference, string, cells, thresholds, activeCalibration, operatingMode, currentDirectionMapping,
 				activeAlarms, alarmMask, alarmDetails, qualityWarning, null, snapshotGeneration, snapshotSequence,
-				availableEvaluations());
+				availableEvaluations(), null, null);
 	}
 
 	public UUID sourceGeneration() {
@@ -59,7 +76,7 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 				this.capturedAt, this.currentMeasuredAt, this.currentQuality, this.stale, this.reference, this.string,
 				this.cells, this.thresholds, this.activeCalibration, this.operatingMode, this.currentDirectionMapping,
 				this.activeAlarms, this.alarmMask, this.alarmDetails, this.qualityWarning, this.calculationSnapshot,
-				generation, revision, this.alarmEvaluations);
+				generation, revision, this.alarmEvaluations, this.socEstimator, this.sohEstimator);
 	}
 
 	private static Map<Alarm, AlarmEvaluation> availableEvaluations() {
@@ -108,10 +125,19 @@ public record BmsMonitoringSnapshot(String stringKey, UUID snapshotGeneration, l
 
 	public record CellMeasurements(int cellIndex, Double voltageV, Double resistanceUohm,
 			Double temperatureC, Double socPct, Double sohPct, String availabilityWarning,
-			Double resistanceAlarmThresholdUohm) {
+			Double resistanceAlarmThresholdUohm, EstimatorProvenance socEstimator,
+			EstimatorProvenance sohEstimator) {
+		public CellMeasurements(int cellIndex, Double voltageV, Double resistanceUohm,
+				Double temperatureC, Double socPct, Double sohPct, String availabilityWarning,
+				Double resistanceAlarmThresholdUohm) {
+			this(cellIndex, voltageV, resistanceUohm, temperatureC, socPct, sohPct, availabilityWarning,
+					resistanceAlarmThresholdUohm, null, null);
+		}
+
 		public CellMeasurements(int cellIndex, Double voltageV, Double resistanceUohm,
 				Double temperatureC, Double socPct, Double sohPct, String availabilityWarning) {
-			this(cellIndex, voltageV, resistanceUohm, temperatureC, socPct, sohPct, availabilityWarning, null);
+			this(cellIndex, voltageV, resistanceUohm, temperatureC, socPct, sohPct, availabilityWarning, null,
+					null, null);
 		}
 	}
 

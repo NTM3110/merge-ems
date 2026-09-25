@@ -13,6 +13,8 @@ import java.util.UUID;
 import org.junit.Test;
 
 import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.CurrentQuality;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorQuality;
 import io.openems.edge.bms.model.snapshot.BmsMonitoringSnapshot.Alarm;
 import io.openems.edge.bms.model.snapshot.BmsMonitoringSnapshot.AlarmEvaluation;
 import io.openems.edge.bms.model.snapshot.BmsMonitoringSnapshot.ModeEvidence;
@@ -111,6 +113,20 @@ public class BmsMonitoringModbusMapTest {
 		assertEquals(0xffff, registers.get(6061 + Alarm.LOW_SOC.bit()).intValue());
 		assertEquals(1, registers.get(6061 + Alarm.SENSOR_MODULE_FAILURE.bit()).intValue());
 		assertEquals(base.alarmMask(), u32(registers, 6007)); // Mask is not repurposed as availability bits.
+	}
+
+	@Test
+	public void estimatorProvenanceIsAdditiveAndDoesNotChangeTheRegisterMap() {
+		var base = frame(UUID.randomUUID());
+		var provenance = new EstimatorProvenance("AUTHORITATIVE_BASELINE", "PUBLISHED_BASELINE",
+				EstimatorQuality.AUTHORITATIVE, "published", null);
+		var enriched = new BmsMonitoringSnapshot(base.stringKey(), base.snapshotGeneration(), base.snapshotSequence(),
+				base.capturedAt(), base.currentMeasuredAt(), base.currentQuality(), base.stale(), base.reference(),
+				base.string(), base.cells(), base.thresholds(), base.activeCalibration(), base.operatingMode(),
+				base.currentDirectionMapping(), base.activeAlarms(), base.alarmMask(), base.alarmDetails(),
+				base.qualityWarning(), base.calculationSnapshot(), base.publicationGeneration(), base.publicationRevision(),
+				base.alarmEvaluations(), provenance, provenance);
+		assertEquals(BmsMonitoringModbusMap.registers(base), BmsMonitoringModbusMap.registers(enriched));
 	}
 
 	private static BmsMonitoringSnapshot qualityFrame(BmsMonitoringSnapshot base, boolean stale,

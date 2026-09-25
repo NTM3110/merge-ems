@@ -7,6 +7,7 @@ public record SocResult(Double valuePct, Method method, Quality quality, String 
 	public enum Method {
 		BASELINE_COULOMB_COUNTING,
 		BASELINE_VOLTAGE_BOOTSTRAP,
+		STABLE_FLOAT_REANCHOR,
 		VOLTAGE_FALLBACK,
 		RETAINED,
 		UNAVAILABLE

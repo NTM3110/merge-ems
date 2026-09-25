@@ -1582,8 +1582,6 @@ public class CalibrationEventStore {
 				(SELECT count(*) FROM bms.calibration_cell_sample cell WHERE cell.calibration_sample_id=s.id),
 				(SELECT count(*) FROM bms.calibration_cell_sample cell WHERE cell.calibration_sample_id=s.id
 					AND cell.cell_index BETWEEN 1 AND ? AND cell.voltage_v IS NOT NULL
-					AND cell.temperature_c IS NOT NULL AND cell.resistance_uohm IS NOT NULL
-					AND cell.soc_pct IS NOT NULL AND cell.soh_pct IS NOT NULL
 					AND cell.quality='VALID' AND cell.availability_warning IS NULL)
 			FROM bms.calibration_sample s JOIN bms.calibration_process p ON p.id=s.calibration_process_id
 			WHERE s.id=? AND s.calibration_event_id=? AND s.calibration_stage_id=?
@@ -1594,9 +1592,7 @@ public class CalibrationEventStore {
 				AND s.persistence_reason='FINAL_SNAPSHOT' AND s.quality='VALID'
 				AND s.raw_current_a IS NOT NULL AND s.domain_current_a IS NOT NULL
 				AND s.current_measured_at IS NOT NULL AND s.current_quality='FRESH'
-				AND s.string_voltage_v IS NOT NULL AND s.midpoint_voltage_v IS NOT NULL
-				AND s.average_voltage_v IS NOT NULL AND s.ambient_temperature_c IS NOT NULL
-				AND s.average_cell_temperature_c IS NOT NULL AND s.soc_pct IS NOT NULL
+				AND s.string_voltage_v IS NOT NULL
 			""")) {
 			query.setInt(1, detail.configuration().cellCount());
 			query.setLong(2, sampleId);
@@ -1964,7 +1960,8 @@ public class CalibrationEventStore {
 					} else {
 						sampleId = insertedSampleId;
 						insertSampleReasons(c, sampleId, persistenceReasons, write.evaluation().milestones());
-						insertCells(c, sampleId, write.measurement());
+						insertCells(c, sampleId, write.measurement(),
+								expected.configuration().eventType() != CalibrationEventType.INITIAL_BASELINE);
 						historyChanged = true;
 					}
 				}
@@ -2154,7 +2151,8 @@ public class CalibrationEventStore {
 
 		var candidates = loadCurveSourcePoints(connection, event.processId(), event.processAttemptNumber(),
 				event.configuration().capacityReferenceAh());
-		var points = prepareCurveSourcePoints(candidates, event.configuration().cellCount());
+		var points = withoutDerivedEstimates(
+				prepareCurveSourcePoints(candidates, event.configuration().cellCount()));
 		String contentHash = InitialBaselineCurveIntegrity.contentHash(
 				new InitialBaselineCurveIntegrity.Header(1, event.eventId(), event.stringId(), event.processId(),
 						event.processAttemptNumber(), event.configuration().capacityReferenceAh(),
@@ -2241,6 +2239,17 @@ public class CalibrationEventStore {
 		return List.copyOf(points);
 	}
 
+	/**
+	 * Removes transient calculator estimates from a newly published baseline curve.
+	 * Capacity/cutoff and physical Vcurve measurements are the source evidence.
+	 */
+	public static List<CurveSourcePoint> withoutDerivedEstimates(List<CurveSourcePoint> points) {
+		return points.stream().map(point -> new CurveSourcePoint(point.cellIndex(), point.sampleId(),
+				point.milestonePercent(), point.dischargedAh(), point.cellVoltageV(), point.cellTemperatureC(),
+				point.cellResistanceUohm(), null, null, point.stringVoltageV(), point.averageVoltageV(),
+				point.quality(), point.cellUsableCapacityAh(), point.cutoff())).toList();
+	}
+
 	public static List<CurveSourcePoint> loadCurveSourcePoints(Connection connection, long processId, int processAttemptNumber,
 			double capacityReferenceAh) throws SQLException {
 		var points = new ArrayList<CurveSourcePoint>();
@@ -2318,8 +2327,11 @@ public class CalibrationEventStore {
 				setNullableDouble(insert, 9, point.cellTemperatureC());
 				if (point.cellResistanceUohm() == null) insert.setNull(10, Types.INTEGER);
 				else insert.setInt(10, point.cellResistanceUohm());
-				setNullableDouble(insert, 11, point.cellSocPct());
-				setNullableDouble(insert, 12, point.cellSohPct());
+				// Runtime estimates are not baseline evidence. Keep the legacy columns
+				// nullable for one-release read compatibility, but new curves are derived
+				// only from capacity/cutoff and physical Vcurve measurements.
+				insert.setNull(11, Types.NUMERIC);
+				insert.setNull(12, Types.NUMERIC);
 				setNullableDouble(insert, 13, point.stringVoltageV());
 				setNullableDouble(insert, 14, point.averageVoltageV());
 				insert.setString(15, point.quality());
@@ -2935,7 +2947,11 @@ public class CalibrationEventStore {
 					: discharge.endpoint().kcFactor());
 			setNullableDouble(insert, 27, discharge == null || discharge.endpoint() == null ? null
 					: discharge.endpoint().correctedAh());
-			setNullableDouble(insert, 28, measurement.stringSocPct());
+			// An Initial Baseline persists acquisition evidence, not the calculator's
+			// transient estimate. Other event types retain their compatibility payload.
+			setNullableDouble(insert, 28,
+					expected.configuration().eventType() == CalibrationEventType.INITIAL_BASELINE
+							? null : measurement.stringSocPct());
 			setNullableDouble(insert, 29, dod(write.evaluation().checkpoint()));
 			setNullableDouble(insert, 30, target(write.evaluation().checkpoint(), true));
 			setNullableDouble(insert, 31, target(write.evaluation().checkpoint(), false));
@@ -3177,12 +3193,12 @@ public class CalibrationEventStore {
 		}
 	}
 
-	private static void insertCells(Connection connection, long sampleId, CalibrationMeasurement measurement)
-			throws SQLException {
+	private static void insertCells(Connection connection, long sampleId, CalibrationMeasurement measurement,
+			boolean persistDerivedEstimates) throws SQLException {
 		try (var insert = connection.prepareStatement("""
 			INSERT INTO bms.calibration_cell_sample
 				(calibration_sample_id,cell_index,voltage_v,temperature_c,resistance_uohm,soc_pct,soc_method,soh_pct,soh_method,quality,availability_warning)
-			VALUES (?,?,?,?,?,?,'VOLTAGE_ESTIMATE',?,'RESISTANCE_ESTIMATE',?,?)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)
 			""")) {
 			for (var cell : measurement.cells().values()) {
 				insert.setLong(1, sampleId);
@@ -3191,10 +3207,12 @@ public class CalibrationEventStore {
 				setNullableDouble(insert, 4, cell.temperatureC());
 				if (cell.internalResistanceUohm() == null) insert.setNull(5, Types.INTEGER);
 				else insert.setInt(5, cell.internalResistanceUohm());
-				setNullableDouble(insert, 6, cell.socPct());
-				setNullableDouble(insert, 7, cell.sohPct());
-				insert.setString(8, cell.availabilityWarning() == null ? "VALID" : "PARTIAL");
-				insert.setString(9, cell.availabilityWarning());
+				setNullableDouble(insert, 6, persistDerivedEstimates ? cell.socPct() : null);
+				insert.setString(7, persistDerivedEstimates ? "VOLTAGE_ESTIMATE" : null);
+				setNullableDouble(insert, 8, persistDerivedEstimates ? cell.sohPct() : null);
+				insert.setString(9, persistDerivedEstimates ? "RESISTANCE_ESTIMATE" : null);
+				insert.setString(10, cell.availabilityWarning() == null ? "VALID" : "PARTIAL");
+				insert.setString(11, cell.availabilityWarning());
 				insert.addBatch();
 			}
 			insert.executeBatch();

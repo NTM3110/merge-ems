@@ -22,6 +22,25 @@ final class FeatureSchemaMigration {
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS float_voltage NUMERIC");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS boost_voltage NUMERIC");
 			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS rated_resistance_uohm NUMERIC");
+			execute(statement, "ALTER TABLE bms.bms_string ADD COLUMN IF NOT EXISTS soc_checkpoint_policy VARCHAR(32) NOT NULL DEFAULT 'DISABLED'");
+			execute(statement, """
+				CREATE TABLE IF NOT EXISTS bms.soc_estimator_checkpoint (
+					string_id UUID PRIMARY KEY REFERENCES bms.bms_string(id) ON DELETE CASCADE,
+					string_key VARCHAR(80) NOT NULL UNIQUE,
+					schema_version SMALLINT NOT NULL CHECK (schema_version > 0),
+					cell_count INTEGER NOT NULL CHECK (cell_count > 0),
+					source_generation UUID NOT NULL,
+					source_sequence BIGINT NOT NULL CHECK (source_sequence >= 0),
+					measurement_time TIMESTAMPTZ NOT NULL,
+					reference_event_id BIGINT NOT NULL,
+					reference_curve_version_id BIGINT NOT NULL,
+					reference_process_id BIGINT NOT NULL,
+					reference_process_attempt INTEGER NOT NULL CHECK (reference_process_attempt >= 0),
+					reference_content_hash VARCHAR(128) NOT NULL,
+					cell_state JSONB NOT NULL,
+					updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+				)
+				""");
 			execute(statement, """
 				CREATE TABLE IF NOT EXISTS bms.site_setting (
 					setting_key VARCHAR(128) PRIMARY KEY,
@@ -171,7 +190,7 @@ final class FeatureSchemaMigration {
 			migrateMonitoringAlarms(statement);
 			migrateMonitoringPublication(statement);
 			execute(statement,
-					"INSERT INTO bms.schema_version(version) VALUES (2),(3),(4),(5),(6),(7) ON CONFLICT DO NOTHING");
+					"INSERT INTO bms.schema_version(version) VALUES (2),(3),(4),(5),(6),(7),(8) ON CONFLICT DO NOTHING");
 			connection.commit();
 			LoggerFactory.getLogger(FeatureSchemaMigration.class).info("MaxiEMS BMS feature schema is ready.");
 		} catch (SQLException e) {
@@ -1024,6 +1043,16 @@ final class FeatureSchemaMigration {
 		execute(statement, "ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS soh_method VARCHAR(32)");
 		execute(statement,
 				"ALTER TABLE bms.calibration_cell_sample ADD COLUMN IF NOT EXISTS availability_warning VARCHAR(64)");
+		execute(statement, "COMMENT ON COLUMN bms.calibration_sample.soc_pct IS "
+				+ "'Deprecated compatibility field; not authoritative Initial Baseline evidence'");
+		execute(statement, "COMMENT ON COLUMN bms.calibration_cell_sample.soc_pct IS "
+				+ "'Deprecated compatibility field; not authoritative Initial Baseline evidence'");
+		execute(statement, "COMMENT ON COLUMN bms.calibration_cell_sample.soh_pct IS "
+				+ "'Deprecated compatibility field; not authoritative Initial Baseline evidence'");
+		execute(statement, "COMMENT ON COLUMN bms.calibration_curve_point.cell_soc_pct IS "
+				+ "'Deprecated compatibility field; new Initial Baseline curves store NULL'");
+		execute(statement, "COMMENT ON COLUMN bms.calibration_curve_point.cell_soh_pct IS "
+				+ "'Deprecated compatibility field; new Initial Baseline curves store NULL'");
 		execute(statement, """
 			CREATE TABLE IF NOT EXISTS bms.calibration_manual_evidence (
 				id BIGSERIAL PRIMARY KEY, calibration_event_id BIGINT NOT NULL REFERENCES bms.calibration_event(id) ON DELETE RESTRICT,

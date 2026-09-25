@@ -11,6 +11,7 @@ import io.openems.common.jsonrpc.base.GenericJsonrpcResponseSuccess;
 import io.openems.edge.bms.contracts.auth.PlatformAuthenticationService;
 import io.openems.edge.bms.contracts.strings.StringManagementOperations;
 import io.openems.edge.bms.contracts.strings.StringManagementOperations.Readiness;
+import io.openems.edge.bms.endpoints.monitoring.BmsMonitoringJsonApi;
 import io.openems.edge.bms.model.auth.PlatformRole;
 import io.openems.edge.bms.model.strings.BmsStringModels.CalculationStatus;
 import io.openems.edge.bms.model.strings.BmsStringModels.CellData;
@@ -87,7 +88,8 @@ public class StringJsonApi implements JsonApi {
 				number(params, "floatVoltage", 0), number(params, "boostVoltage", 0), number(params, "rNew", 1450),
 				number(params, "highResistanceThreshold", 0), number(params, "highTemperatureThreshold", 0),
 				number(params, "lowVoltageThreshold", 0), number(params, "highVoltageThreshold", 0),
-				required(params, "serialPortId"), optionalInt(params, "startTaUnitId", 1));
+				required(params, "serialPortId"), optionalInt(params, "startTaUnitId", 1),
+				io.openems.edge.bms.model.strings.SocCheckpointPolicy.parse(optional(params, "socCheckpointPolicy")));
 	}
 
 	private static JsonObject detail(Detail value) {
@@ -99,6 +101,16 @@ public class StringJsonApi implements JsonApi {
 		value.cellsData().forEach(cell -> cells.add(cell(cell)));
 		json.add("cellsData", cells);
 		json.add("calculationStatus", calculationStatus(value.calculationStatus()));
+		if (value.monitoring() == null) {
+			json.add("monitoring", JsonNull.INSTANCE);
+		} else {
+			// getData already exposes every cell and string measurement above. Keep the
+			// operational metadata without serializing 110 cell rows twice.
+			var monitoring = BmsMonitoringJsonApi.frame(value.monitoring());
+			monitoring.remove("measurements");
+			monitoring.remove("cells");
+			json.add("monitoring", monitoring);
+		}
 		return json;
 	}
 
@@ -121,6 +133,7 @@ public class StringJsonApi implements JsonApi {
 		json.addProperty("highVoltageThreshold", value.highVoltageThreshold());
 		json.addProperty("serialPortId", value.bridgeId());
 		json.addProperty("startTaUnitId", value.startTaUnitId());
+		json.addProperty("socCheckpointPolicy", value.socCheckpointPolicy().name());
 		return json;
 	}
 
@@ -137,6 +150,8 @@ public class StringJsonApi implements JsonApi {
 		add(json, "minTemperatureCellIndex", value.minTemperatureCellIndex()); add(json, "maxResistance", value.maxResistance());
 		add(json, "maxResistanceCellIndex", value.maxResistanceCellIndex()); add(json, "minResistance", value.minResistance());
 		add(json, "minResistanceCellIndex", value.minResistanceCellIndex());
+		json.add("socEstimator", estimator(value.socEstimator()));
+		json.add("sohEstimator", estimator(value.sohEstimator()));
 		return json;
 	}
 
@@ -162,6 +177,30 @@ public class StringJsonApi implements JsonApi {
 		add(json, "temperature", value.temperature()); add(json, "internalResistance", value.internalResistance());
 		add(json, "soc", value.soc()); add(json, "soh", value.soh()); add(json, "ir", value.ir());
 		if (value.availabilityWarning() == null) json.add("availabilityWarning", JsonNull.INSTANCE); else json.addProperty("availabilityWarning", value.availabilityWarning());
+		json.add("socEstimator", estimator(value.socEstimator()));
+		json.add("sohEstimator", estimator(value.sohEstimator()));
+		return json;
+	}
+
+	private static JsonObject estimator(io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance value) {
+		if (value == null) return null;
+		var json = new JsonObject();
+		add(json, "method", value.method());
+		add(json, "state", value.state());
+		json.addProperty("quality", value.quality().name());
+		add(json, "note", value.note());
+		var reference = value.reference();
+		if (reference == null) {
+			json.add("reference", JsonNull.INSTANCE);
+		} else {
+			var identity = new JsonObject();
+			add(identity, "calibrationEventId", reference.calibrationEventId());
+			add(identity, "curveVersionId", reference.curveVersionId());
+			add(identity, "calibrationProcessId", reference.calibrationProcessId());
+			add(identity, "processAttemptNumber", reference.processAttemptNumber());
+			add(identity, "contentHash", reference.contentHash());
+			json.add("reference", identity);
+		}
 		return json;
 	}
 
@@ -188,6 +227,9 @@ public class StringJsonApi implements JsonApi {
 	}
 
 	private static void add(JsonObject object, String property, Number value) {
+		if (value == null) object.add(property, JsonNull.INSTANCE); else object.addProperty(property, value);
+	}
+	private static void add(JsonObject object, String property, String value) {
 		if (value == null) object.add(property, JsonNull.INSTANCE); else object.addProperty(property, value);
 	}
 	private static String required(JsonObject params, String property) {

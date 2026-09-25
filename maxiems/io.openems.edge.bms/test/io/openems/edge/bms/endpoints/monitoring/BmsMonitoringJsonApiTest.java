@@ -1,6 +1,7 @@
 package io.openems.edge.bms.endpoints.monitoring;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Proxy;
@@ -20,6 +21,9 @@ import io.openems.common.jsonrpc.base.GenericJsonrpcRequest;
 import io.openems.common.jsonrpc.base.JsonrpcRequest;
 import io.openems.common.jsonrpc.base.JsonrpcResponse;
 import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.CurrentQuality;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorQuality;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorReferenceIdentity;
 import io.openems.edge.bms.model.monitoring.ActiveCalibrationContext;
 import io.openems.edge.bms.model.monitoring.BmsCurrentDirectionMapping;
 import io.openems.edge.bms.contracts.monitoring.BmsMonitoringSnapshotProvider;
@@ -50,6 +54,8 @@ public class BmsMonitoringJsonApiTest {
 		var json = result.getAsJsonObject("frame");
 		var registers = BmsMonitoringModbusMap.registers(frame);
 
+		assertEquals(2, result.get("contractVersion").getAsInt());
+		assertFalse(json.has("calculationSnapshot"));
 		assertEquals(frame.snapshotGeneration().toString(), json.get("snapshotGeneration").getAsString());
 		assertEquals(frame.sourceGeneration().toString(), json.get("sourceGeneration").getAsString());
 		assertEquals(frame.sourceSequence(), json.get("sourceSequence").getAsLong());
@@ -68,6 +74,32 @@ public class BmsMonitoringJsonApiTest {
 		assertEquals(2, json.getAsJsonArray("activeAlarms").size());
 		assertEquals(42, json.getAsJsonObject("reference").get("calibrationEventId").getAsLong());
 		assertEquals("DISCHARGING", json.getAsJsonObject("operatingMode").get("mode").getAsString());
+	}
+
+	@Test
+	public void shouldExposeAdditiveStringAndCellEstimatorProvenance() {
+		var source = frame();
+		var reference = new EstimatorReferenceIdentity(42L, 2L, 100L, 1, "curve-hash");
+		var soc = new EstimatorProvenance("COULOMB_COUNT", "PUBLISHED_BASELINE",
+				EstimatorQuality.AUTHORITATIVE, "published", reference);
+		var soh = new EstimatorProvenance("AUTHORITATIVE_BASELINE", "PUBLISHED_BASELINE",
+				EstimatorQuality.AUTHORITATIVE, "published", reference);
+		var originalCell = source.cells().get(7);
+		var cell = new BmsMonitoringSnapshot.CellMeasurements(originalCell.cellIndex(), originalCell.voltageV(),
+				originalCell.resistanceUohm(), originalCell.temperatureC(), originalCell.socPct(), originalCell.sohPct(),
+				originalCell.availabilityWarning(), originalCell.resistanceAlarmThresholdUohm(), soc, soh);
+		var enriched = new BmsMonitoringSnapshot(source.stringKey(), source.snapshotGeneration(), source.snapshotSequence(),
+				source.capturedAt(), source.currentMeasuredAt(), source.currentQuality(), source.stale(), source.reference(),
+				source.string(), Map.of(7, cell), source.thresholds(), source.activeCalibration(), source.operatingMode(),
+				source.currentDirectionMapping(), source.activeAlarms(), source.alarmMask(), source.alarmDetails(),
+				source.qualityWarning(), source.calculationSnapshot(), source.publicationGeneration(),
+				source.publicationRevision(), source.alarmEvaluations(), soc, soh);
+		var json = BmsMonitoringJsonApi.frame(enriched);
+		assertEquals("COULOMB_COUNT", json.getAsJsonObject("socEstimator").get("method").getAsString());
+		assertEquals(42, json.getAsJsonObject("sohEstimator").getAsJsonObject("reference")
+				.get("calibrationEventId").getAsLong());
+		assertEquals("AUTHORITATIVE", json.getAsJsonArray("cells").get(0).getAsJsonObject()
+				.getAsJsonObject("sohEstimator").get("quality").getAsString());
 	}
 
 	@Test
@@ -144,6 +176,30 @@ public class BmsMonitoringJsonApiTest {
 		assertEquals(42, alarm.getAsJsonObject("reference").get("calibrationEventId").getAsLong());
 		assertEquals("RAISED", alarm.getAsJsonArray("transitions").get(0).getAsJsonObject()
 				.get("type").getAsString());
+	}
+
+	@Test
+	public void shouldExposeProcessorCheckpointEvenWithNoAlarms() throws Exception {
+		var alarms = new AlarmService();
+		var generation = UUID.randomUUID();
+		alarms.checkpoint = new MonitoringAlarmService.ProcessorCheckpoint(generation, 7L,
+				Instant.parse("2026-09-25T01:02:03Z"));
+		var api = api(principal(PlatformRole.BMS_VIEWER), frame(), alarms);
+		var params = params("valid");
+		params.addProperty("stringKey", "str1");
+		var result = invoke(api, BmsMonitoringJsonApi.LIST_ALARMS, params);
+		assertEquals(0, result.getAsJsonArray("alarms").size());
+		var checkpoint = result.getAsJsonObject("processorCheckpoint");
+		assertEquals(generation.toString(), checkpoint.get("publicationGeneration").getAsString());
+		assertEquals(7L, checkpoint.get("publicationRevision").getAsLong());
+		assertEquals("2026-09-25T01:02:03Z", checkpoint.get("processedAt").getAsString());
+
+		params.remove("stringKey");
+		result = invoke(api, BmsMonitoringJsonApi.LIST_ALARMS, params);
+		checkpoint = result.getAsJsonObject("processorCheckpoint");
+		assertTrue(checkpoint.get("publicationGeneration").isJsonNull());
+		assertTrue(checkpoint.get("publicationRevision").isJsonNull());
+		assertTrue(checkpoint.get("processedAt").isJsonNull());
 	}
 
 	private static TestApi api(AuthenticatedPrincipal principal, BmsMonitoringSnapshot frame,
@@ -292,10 +348,16 @@ public class BmsMonitoringJsonApiTest {
 
 	private static final class AlarmService implements MonitoringAlarmService {
 		private List<AlarmOccurrence> values = List.of();
+		private ProcessorCheckpoint checkpoint = ProcessorCheckpoint.unavailable();
 		private String actor;
 		private int acknowledgements;
 		@Override public List<AlarmOccurrence> list(String stringKey, boolean includeCleared, int offset, int limit) {
 			return this.values;
+		}
+		@Override public AlarmListResult listWithCheckpoint(String stringKey, boolean includeCleared, int offset,
+				int limit) {
+			return new AlarmListResult(this.values,
+					stringKey == null ? ProcessorCheckpoint.unavailable() : this.checkpoint);
 		}
 		@Override public AcknowledgeResult acknowledge(long occurrenceId, String actor, Instant acknowledgedAt)
 				throws SQLException {

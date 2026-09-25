@@ -42,8 +42,6 @@ public final class BmsMonitoringEvaluator {
 		var alarms = EnumSet.noneOf(Alarm.class);
 		var details = new ArrayList<AlarmDetail>();
 		var cells = new LinkedHashMap<Integer, BmsMonitoringSnapshot.CellMeasurements>();
-		double sohTotal = 0;
-		int sohCount = 0;
 		Double minimumSoh = null;
 		for (var entry : snapshot.cells().entrySet()) {
 			var value = entry.getValue();
@@ -54,10 +52,9 @@ public final class BmsMonitoringEvaluator {
 			}
 			cells.put(entry.getKey(), new BmsMonitoringSnapshot.CellMeasurements(entry.getKey(), value.voltage(),
 					value.internalResistance() == null ? null : value.internalResistance().doubleValue(),
-					value.temperature(), value.soc(), value.soh(), value.availabilityWarning(), resistanceThreshold));
+					value.temperature(), value.soc(), value.soh(), value.availabilityWarning(), resistanceThreshold,
+					value.socEstimator(), value.sohEstimator()));
 			if (finite(value.soh())) {
-				sohTotal += value.soh();
-				sohCount++;
 				minimumSoh = minimumSoh == null ? value.soh() : Math.min(minimumSoh, value.soh());
 			}
 			if (value.availabilityWarning() != null) {
@@ -100,11 +97,14 @@ public final class BmsMonitoringEvaluator {
 		}
 
 		var voltage = snapshot.stringVoltage();
+		boolean socAvailable = finite(snapshot.stringSoc())
+				&& (snapshot.socEstimator() == null
+						|| snapshot.socEstimator().quality() != BmsCalculationSnapshot.EstimatorQuality.UNAVAILABLE);
 		if (finite(voltage) && voltage < policy.batteryVoltageLowV()) add(alarms, details,
 				Alarm.BATTERY_VOLTAGE_LOW, null, voltage, policy.batteryVoltageLowV(), "Battery voltage is low");
 		if (finite(voltage) && voltage > policy.batteryVoltageHighV()) add(alarms, details,
 				Alarm.BATTERY_VOLTAGE_HIGH, null, voltage, policy.batteryVoltageHighV(), "Battery voltage is high");
-		if (finite(snapshot.stringSoc()) && snapshot.stringSoc() < policy.lowSocPct()) add(alarms, details,
+		if (socAvailable && snapshot.stringSoc() < policy.lowSocPct()) add(alarms, details,
 				Alarm.LOW_SOC, null, snapshot.stringSoc(), policy.lowSocPct(), "Battery SoC is low");
 		if (finite(ambient) && ambient > policy.highAmbientTemperatureC()) add(alarms, details,
 				Alarm.HIGH_AMBIENT_TEMPERATURE, null, ambient, policy.highAmbientTemperatureC(),
@@ -168,7 +168,7 @@ public final class BmsMonitoringEvaluator {
 				allTemperatures && finite(averageTemperature) && finite(ambient));
 		unavailableUnless(evaluations, Alarm.FLOAT_CHARGE_OVERCURRENT, validMode && finite(floatThreshold));
 		unavailableUnless(evaluations, Alarm.CHARGE_OVERCURRENT, validMode && finite(chargeThreshold));
-		unavailableUnless(evaluations, Alarm.LOW_SOC, finite(snapshot.stringSoc()));
+		unavailableUnless(evaluations, Alarm.LOW_SOC, socAvailable);
 		unavailableUnless(evaluations, Alarm.HIGH_AMBIENT_TEMPERATURE, finite(ambient));
 		unavailableUnless(evaluations, Alarm.MIDPOINT_VOLTAGE, finite(voltage) && finite(snapshot.midpointVoltage()));
 		if (stale || !completeCells || snapshot.currentQuality() != BmsCalculationSnapshot.CurrentQuality.FRESH) {
@@ -181,8 +181,7 @@ public final class BmsMonitoringEvaluator {
 		int alarmMask = alarms.stream().mapToInt(Alarm::mask).reduce(0, (left, right) -> left | right);
 		Double current = domainCurrent;
 		Double power = finite(voltage) && finite(current) ? voltage * current : null;
-		Double averageSoh = sohCount == 0 ? null : sohTotal / sohCount;
-		Double remainingDischargeHours = baseline != null && validMode
+		Double remainingDischargeHours = baseline != null && socAvailable && validMode
 				&& mode.mode() == BmsMonitoringSnapshot.OperatingMode.DISCHARGING
 				&& current != null && current > 0 && finite(snapshot.stringSoc())
 				? baseline.curve().stringSafeUsableCapacityAh() * snapshot.stringSoc() / 100.0 / current
@@ -195,7 +194,7 @@ public final class BmsMonitoringEvaluator {
 		var string = new BmsMonitoringSnapshot.StringMeasurements(voltage, snapshot.midpointVoltage(), current, power,
 				floatMode ? chargeCurrent : null, snapshot.minVoltage(), snapshot.maxVoltage(), snapshot.averageVoltage(),
 				snapshot.maxResistance(), snapshot.averageResistance(), ambient, snapshot.maxTemperature(),
-				averageTemperature, snapshot.stringSoc(), remainingDischargeHours, averageSoh, minimumSoh);
+				averageTemperature, snapshot.stringSoc(), remainingDischargeHours, snapshot.stringSoh(), minimumSoh);
 		var reference = baseline == null ? null : new BmsMonitoringSnapshot.ReferenceIdentity(baseline.calibrationEventId(), baseline.curve().id(),
 				baseline.curve().calibrationProcessId(), baseline.curve().processAttemptNumber(),
 				baseline.recoveryFloatSnapshot().sampleId(), baseline.vocSnapshot().sampleId(),
@@ -203,7 +202,8 @@ public final class BmsMonitoringEvaluator {
 		return new BmsMonitoringSnapshot(stringKey, snapshot.generation(), snapshot.sequence(),
 				Instant.ofEpochMilli(snapshot.capturedAt()), snapshot.currentMeasuredAt(), snapshot.currentQuality(), stale,
 				reference, string, cells, thresholds, context, mode, currentDirectionMapping, alarms, alarmMask, details,
-				snapshot.stringWarning(), snapshot, snapshot.generation(), snapshot.sequence(), evaluations);
+				snapshot.stringWarning(), snapshot, snapshot.generation(), snapshot.sequence(), evaluations,
+				snapshot.socEstimator(), snapshot.sohEstimator());
 	}
 
 	private static void unavailableUnless(EnumMap<Alarm, AlarmEvaluation> evaluations, Alarm alarm, boolean available) {

@@ -18,6 +18,8 @@ import io.openems.edge.bms.contracts.calculation.BmsStringCalculator;
 import io.openems.edge.bms.contracts.monitoring.BmsMonitoringSnapshotProvider;
 import io.openems.edge.bms.model.snapshot.BmsMonitoringSnapshot;
 import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorProvenance;
+import io.openems.edge.bms.model.snapshot.BmsCalculationSnapshot.EstimatorQuality;
 import io.openems.edge.bms.drivers.huasu.ta.BmsHuasuTa;
 import io.openems.edge.bms.drivers.huasu.tc.BmsHuasuTc;
 import io.openems.edge.common.channel.value.Value;
@@ -66,6 +68,7 @@ public class BmsStringDataReaderTest {
 		assertEquals(0, detail.calculationStatus().calculatedSohCellCount());
 		assertFalse(detail.calculationStatus().snapshotStale());
 		assertEquals(Long.valueOf(7), detail.calculationStatus().snapshotSequence());
+		assertNull(detail.monitoring());
 	}
 
 	@Test
@@ -102,6 +105,7 @@ public class BmsStringDataReaderTest {
 
 		assertFalse(detail.active());
 		assertEquals("READINESS PENDING (live values unavailable)", detail.statusMessage());
+		assertNull(detail.monitoring());
 		assertNull(detail.stringData().stringVoltage());
 		assertTrue(detail.cellsData().stream().allMatch(cell -> cell.voltage() == null));
 		assertTrue(detail.cellsData().stream()
@@ -141,6 +145,7 @@ public class BmsStringDataReaderTest {
 		assertEquals(Double.valueOf(2d), detail.cellsData().get(0).voltage());
 		assertEquals(Double.valueOf(2d), detail.stringData().midpointVoltage());
 		assertEquals(Long.valueOf(2), detail.calculationStatus().snapshotSequence());
+		assertEquals(2L, detail.monitoring().sourceSequence());
 	}
 
 	@Test
@@ -252,6 +257,8 @@ public class BmsStringDataReaderTest {
 		assertTrue(detail.active());
 		assertEquals(Double.valueOf(2.3), detail.stringData().stringVoltage());
 		assertEquals(Double.valueOf(0.001), detail.cellsData().get(0).ir());
+		assertEquals("VOLTAGE_FALLBACK", detail.stringData().socEstimator().method());
+		assertEquals(EstimatorQuality.ESTIMATED, detail.cellsData().get(0).socEstimator().quality());
 		assertEquals(Long.valueOf(8), detail.calculationStatus().snapshotSequence());
 		reader.addMonitoringProvider(provider(() -> source));
 		assertFalse(reader.read(definition(1)).active()); // Ambiguous owner fails closed.
@@ -285,11 +292,14 @@ public class BmsStringDataReaderTest {
 	}
 
 	private static BmsCalculationSnapshot snapshotWithVoltage(long sequence, double voltage) {
+		var provenance = new EstimatorProvenance("VOLTAGE_FALLBACK", "NO_REFERENCE",
+				EstimatorQuality.ESTIMATED, "Complete and publish an Initial Baseline", null);
 		return new BmsCalculationSnapshot(UUID.randomUUID(), sequence, System.currentTimeMillis(), 1,
 				25d, 1d, System.currentTimeMillis(), BmsCalculationSnapshot.CurrentQuality.FRESH, null,
 				50d, 90d, voltage, voltage, voltage, 25d, 100d,
 				voltage, 1, voltage, 1, 25d, 1, 25d, 1, 100, 1, 100, 1,
-				Map.of(1, new BmsCalculationSnapshot.Cell(1, voltage, 25d, 100, 50d, 90d, 0.001d, null)), null);
+				Map.of(1, new BmsCalculationSnapshot.Cell(1, voltage, 25d, 100, 50d, 90d, 0.001d, null,
+						provenance, provenance)), null, provenance, provenance);
 	}
 
 	private static void setField(Object target, String name, Object value) throws Exception {

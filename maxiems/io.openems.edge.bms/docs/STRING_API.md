@@ -66,8 +66,18 @@ Returns `{ "strings": [...] }` with Svelte-compatible `BatteryString` fields.
 The service reads one immutable monitoring snapshot per request and projects the
 legacy response shape from its embedded calculation snapshot. Conversion and
 fallback rules remain compatible with the original TA/TC response contract.
-The response also includes `calculationStatus`, midpoint voltage and per-cell
-availability warnings.
+The response also includes `calculationStatus`, midpoint voltage, per-cell
+availability warnings, and nullable `monitoring` metadata (source/publication
+identity, reference, operating mode, quality, thresholds, alarm evaluations,
+mask and details). This metadata comes from the same captured monitoring frame
+as `stringData`/`cellsData`; measurements and cells are not duplicated inside
+`monitoring`. Persisted alarm occurrences must be read separately via
+`bms.monitoring.alarms.list`.
+Response alarm list cũng có `processorCheckpoint` gồm
+`publicationGeneration`, `publicationRevision`, `processedAt` để chẩn đoán lần
+xử lý cuối của alarm processor. FE hiện chưa so sánh checkpoint này với
+`getData.monitoring` hoặc hiển thị trạng thái “đang đồng bộ”; badge alarm lấy
+theo occurrence list đã persist.
 
 ### `bms.strings.readiness`
 

@@ -22,6 +22,7 @@ import org.osgi.service.cm.ConfigurationAdmin;
 
 import io.openems.common.utils.ConfigUtils;
 import io.openems.edge.common.component.ComponentManager;
+import io.openems.edge.bms.model.strings.SocCheckpointPolicy;
 
 public class BmsStringLifecycleTest {
 
@@ -41,6 +42,61 @@ public class BmsStringLifecycleTest {
 				assertEquals(null, configuration.properties.get("Modbus.target"));
 			}
 		}
+		assertEquals("str1", fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.get("stringKey"));
+		assertEquals("AUTO", fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties.get("estimatorMode"));
+	}
+
+	@Test
+	public void updatePreservesExplicitLegacyRollbackMode() throws Exception {
+		var fixture = seeded(1);
+		var calculator = fixture.admin.byId("ctrlBmsHuasuCalc-str1");
+		calculator.properties.put("estimatorMode", "LEGACY");
+		fixture.admin.resetEvents();
+
+		fixture.lifecycle.update(definition(1));
+
+		assertEquals("LEGACY", calculator.properties.get("estimatorMode"));
+		assertEquals(0, calculator.updateCount);
+	}
+
+	@Test
+	public void startupReconciliationPreservesValidEstimatorModeAndMonitoringDirection() throws Exception {
+		var fixture = seeded(1);
+		var calculator = fixture.admin.byId("ctrlBmsHuasuCalc-str1");
+		var monitoring = fixture.admin.byId("ctrlBmsMonitoring-str1");
+		calculator.properties.put("estimatorMode", "LEGACY");
+		calculator.properties.put("dischargeCurrentDirection", "NEGATIVE");
+		calculator.properties.put("stringKey", "wrong");
+		monitoring.properties.put("dischargeCurrentDirection", "POSITIVE");
+		fixture.admin.resetEvents();
+
+		fixture.lifecycle.reconcileCalculator(definition(1));
+
+		assertEquals("LEGACY", calculator.properties.get("estimatorMode"));
+		assertEquals("POSITIVE", calculator.properties.get("dischargeCurrentDirection"));
+		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals("str1", calculator.properties.get("stringKey"));
+		assertEquals(1, calculator.updateCount);
+		assertEquals(0, monitoring.updateCount);
+	}
+
+	@Test
+	public void startupReconciliationDefaultsMissingOrInvalidManualPolicies() throws Exception {
+		var fixture = seeded(1);
+		var calculator = fixture.admin.byId("ctrlBmsHuasuCalc-str1");
+		var monitoring = fixture.admin.byId("ctrlBmsMonitoring-str1");
+		calculator.properties.put("estimatorMode", "EXPERIMENTAL");
+		calculator.properties.put("dischargeCurrentDirection", "BACKWARDS");
+		monitoring.properties.remove("dischargeCurrentDirection");
+		fixture.admin.resetEvents();
+
+		fixture.lifecycle.reconcileCalculator(definition(1));
+
+		assertEquals("AUTO", calculator.properties.get("estimatorMode"));
+		assertEquals("NEGATIVE", calculator.properties.get("dischargeCurrentDirection"));
+		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
+		assertEquals(1, calculator.updateCount);
+		assertEquals(1, monitoring.updateCount);
 	}
 
 	@Test
@@ -56,7 +112,7 @@ public class BmsStringLifecycleTest {
 	}
 
 	@Test
-	public void monitoringDirectionIsPersistedAndNotResetByStringReconciliation() throws Exception {
+	public void monitoringDirectionIsPersistedAndSharedWithCalculatorDuringReconciliation() throws Exception {
 		var fixture = seeded(1);
 		var monitoring = fixture.admin.byId("ctrlBmsMonitoring-str1");
 		assertEquals("NEGATIVE", monitoring.properties.get("dischargeCurrentDirection"));
@@ -67,6 +123,28 @@ public class BmsStringLifecycleTest {
 
 		assertEquals("POSITIVE", monitoring.properties.get("dischargeCurrentDirection"));
 		assertEquals(0, monitoring.updateCount);
+		var calculator = fixture.admin.byId("ctrlBmsHuasuCalc-str1");
+		assertEquals("POSITIVE", calculator.properties.get("dischargeCurrentDirection"));
+		assertEquals(1, calculator.updateCount);
+	}
+
+	@Test
+	public void checkpointPolicyIsPersistedAndSharedWithCalculator() throws Exception {
+		var fixture = seeded(1);
+		var current = definition(1);
+		var persistent = new BmsStringModels.Definition(current.stringIndex(), current.stringName(), current.cellQty(),
+				current.cellBrand(), current.cellModel(), current.ratedCapacity(), current.cutoffVoltage(),
+				current.floatVoltage(), current.boostVoltage(), current.rNew(), current.highResistanceThreshold(),
+				current.highTemperatureThreshold(), current.lowVoltageThreshold(), current.highVoltageThreshold(),
+				current.bridgeId(), current.startTaUnitId(), SocCheckpointPolicy.PERSIST_DATABASE);
+
+		fixture.lifecycle.update(persistent);
+
+		assertEquals("PERSIST_DATABASE", fixture.admin.byId("bmsHuasuTc-str1").properties
+				.get("maxiems.socCheckpointPolicy"));
+		assertEquals("PERSIST_DATABASE", fixture.admin.byId("ctrlBmsHuasuCalc-str1").properties
+				.get("socCheckpointPolicy"));
+		assertEquals(SocCheckpointPolicy.PERSIST_DATABASE, fixture.lifecycle.get(1).socCheckpointPolicy());
 	}
 
 	@Test
